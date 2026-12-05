@@ -12,6 +12,7 @@ import {
   quoteNumbers,
   jsonTokens,
   replaceJsonStrings,
+  sequential,
   tagFound,
   restoreAnswer,
   vaultTags,
@@ -62,7 +63,7 @@ export interface Masker {
   hide(text: string, context?: MaskContext): string;
   /** Every string inside a JSON-like value masked (`detect` true) or hidden; keys and other values are kept. With a vault,
    *  a string that is exactly a known value becomes its placeholder whatever its length. */
-  value(value: unknown, context: MaskContext | undefined, detect: boolean): Promise<unknown>;
+  value(value: unknown, context: MaskContext | undefined, detect: boolean, depth?: number): Promise<unknown>;
   /** JSON text with its string values masked as `value` does; keys, numbers and spacing stay as written. Text that is
    *  not valid JSON is masked as plain text. */
   json(text: string, context: MaskContext | undefined, detect: boolean): Promise<string>;
@@ -106,7 +107,15 @@ export interface Masker {
    *  there; also a value written with "_", "-" or a capital where it has white space ("Kim_Minsu", "KimMinsu" for a
    *  known "Kim Minsu"). Such a placeholder is never restored, and is not one of the call's. */
   name(name: string, context?: MaskContext): string;
+  /** One call of the middleware (since 1.7.3): what it keeps of the detector (`Kept`) is the results of the texts of the
+   *  last call and at most 256 others. A middleware calls this when a call starts, and the function it returns when the
+   *  call has read its texts (also when it failed). */
+  begin(): () => void;
 }
+
+/** The middlewares' maskers, with how many texts each keeps the detector's results for: for tests (EQ6 b of the 1.7.3
+ *  standard); the package does not export it. */
+export const keptTexts = new WeakMap<object, () => number>();
 
 /** A message name read with its joins as spaces (since 1.7.2, the review round's L1-A2): "_" and "-" between letters or
  *  digits, and a small letter followed by a capital ("Kim_Minsu", "kim-minsu" and "KimMinsu" are read as "Kim Minsu",
@@ -189,11 +198,33 @@ export interface Shapes {
 /** A name of a message (LangChain `HumanMessage({ name })`) with the known values replaced by their placeholders
  *  written without brackets (`PERSON_1`): providers take only letters, digits, `_` and `-` there. `hidden` is the name
  *  after the known values were hidden in it. Such a placeholder is never restored. */
-export function bareTags(name: string, hidden: string): string {
+export function bareTags(name: string, hidden: string, lower = false): string {
   if (hidden === name) return name;
   const before = new Set(vaultTags(name));
   // (one pass over the name; the pattern of a placeholder is vault.ts's)
-  return hidden.replace(/\[([A-Z][A-Z0-9_]{0,31}_[0-9]{1,12})\]/g, (tag: string, bare: string) => (before.has(tag) ? tag : bare));
+  return hidden.replace(/\[([A-Z][A-Z0-9_]{0,31}_[0-9]{1,12})\]/g, (tag: string, bare: string) => (before.has(tag) ? tag : lower ? bare.toLowerCase() : bare));
+}
+
+// Fields a provider takes only as strings and only of some characters, where an application puts its own values (1.7.3
+// standard, TR5; L5 of 1.7.2): Google's labels (lowercase letters, international characters, digits, "_" and "-") and
+// Amazon Bedrock's requestMetadata (letters, digits, white space and ":_@$#=/+,-."). A placeholder in brackets made
+// the provider refuse the request, and a number the adapter refuses became a string it sent. There the known values
+// are written as placeholders without brackets ("person_1" in a label, "PERSON_1" in request metadata), in keys too,
+// never restored, and a number the vault holds fails the call. By the path from the top of the options: under each name
+// the adapters read them by (AI SDK provider options of a call), or at the top of LangChain model settings.
+const LABEL_PROVIDERS = new Set(["google", "vertex", "googleVertex"]);
+const METADATA_PROVIDERS = new Set(["bedrock", "amazonBedrock"]);
+type StringField = "label" | "bare";
+function stringField(top: OptionsTop, message: boolean, path: readonly string[]): StringField | undefined {
+  if (top === "providers" && !message && path.length === 3) {
+    if (LABEL_PROVIDERS.has(path[0]) && path[1] === "labels") return "label";
+    if (METADATA_PROVIDERS.has(path[0]) && path[1] === "requestMetadata") return "bare";
+  }
+  if (top === "settings" && path.length === 2) {
+    if (path[0] === "labels") return "label";
+    if (path[0] === "requestMetadata" || path[0] === "request_metadata") return "bare";
+  }
+  return undefined;
 }
 
 // The last pass tells the objects of a framework (a message part, a content block, a tool call) from the data inside
@@ -401,6 +432,20 @@ const SCHEMA_SUBSCHEMAS = new Set([
   "items", "prefixItems", "additionalItems", "unevaluatedItems", "contains", "additionalProperties", "unevaluatedProperties",
   "propertyNames", "if", "then", "else", "not", "allOf", "anyOf", "oneOf", "contentSchema",
 ]);
+// The keywords of JSON Schema (and of the providers' dialects: OpenAPI's nullable and discriminator, Gemini's
+// propertyOrdering, OpenAI's strict) whose values stay as written: types, literal constraints (enum, const, default,
+// pattern, format), the names of required and dependent properties, numbers, and references. Any other keyword of a
+// schema ("x-note", "note", a name of the application's) is data since 1.7.3 (the owner's decision of 2026-12-01: its
+// strings were sent as written): its strings, its numbers that are known values and its keys are hidden.
+const SCHEMA_KEPT = new Set([
+  "type", "enum", "const", "default", "pattern", "format", "required", "dependentRequired", "minLength", "maxLength",
+  "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems",
+  "minContains", "maxContains", "minProperties", "maxProperties", "$schema", "$id", "$ref", "$anchor", "$dynamicRef",
+  "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "$vocabulary", "contentMediaType", "contentEncoding",
+  "readOnly", "writeOnly", "deprecated", "nullable", "discriminator", "propertyOrdering", "strict",
+]);
+// keys that wrap a schema in what an application may give as one ({ name, schema, strict }, a tool's parameters)
+const SCHEMA_WRAPPERS = new Set(["schema", "parameters", "input_schema", "inputSchema"]);
 /** A JSON schema without the constraints a placeholder cannot meet (`format`, `pattern`), through the keywords that
  *  hold schemas; the same object when it has none (since 1.7.2, the review round's L3-B5). */
 export function relaxedSchema(schema: unknown): unknown {
@@ -456,14 +501,19 @@ export interface OptionPaths {
 }
 const under = (tops: readonly string[], paths: readonly OptionPath[]): OptionPath[] => tops.flatMap((t) => paths.map((p) => [t, ...p]));
 const OPENAI = ["openai", "azure"];
-const GOOGLE = ["google", "vertex"];
+// Each name a provider's adapters read its options by: @ai-sdk/google and @ai-sdk/google-vertex read "googleVertex" too
+// (since 3.x and 4.x), @ai-sdk/amazon-bedrock 5.x reads "amazonBedrock" before "bedrock" (1.7.3 standard, TR6: under
+// a name not in KNOWN_PROVIDERS their numeric settings became placeholder strings, which the adapter refuses)
+const GOOGLE = ["google", "vertex", "googleVertex"];
+const BEDROCK = ["bedrock", "amazonBedrock"];
 // The providers whose options the AI SDK has (`providerOptions.<name>`). Their numeric settings stay numbers directly
 // under their name. A provider name that is not here is data, every key and value of it (an OpenAI-compatible provider
-// spreads its options into the request body as they are).
+// spreads its options into the request body as they are). training/scripts/sdk_checks/http_bodies/provider_ids.mjs
+// reads the names the installed adapters read and fails when one is missing here.
 const KNOWN_PROVIDERS: readonly string[] = [
-  "openai", "azure", "anthropic", "google", "vertex", "bedrock", "mistral", "groq", "xai", "deepseek", "cohere",
-  "perplexity", "fireworks", "togetherai", "cerebras", "deepinfra", "gateway", "openrouter", "openaiCompatible",
-  "ollama", "huggingface", "baseten", "vercel", "alibaba", "moonshotai",
+  "openai", "azure", "anthropic", "google", "vertex", "googleVertex", "bedrock", "amazonBedrock", "mistral", "groq", "xai",
+  "deepseek", "cohere", "perplexity", "fireworks", "togetherai", "cerebras", "deepinfra", "gateway", "openrouter",
+  "openaiCompatible", "ollama", "huggingface", "baseten", "vercel", "alibaba", "moonshotai",
 ];
 // The numbers a provider defines as settings (token limits, sampling, thinking budgets, retries): a number at one of
 // these names stays a number whatever it is (a `maxTokens` of 4096 is not an application's 4096, and a string there
@@ -503,7 +553,7 @@ const CALL_PATHS: OptionPaths = {
   numbers: [
     ...KNOWN_PROVIDERS.flatMap((p) => numbersAt([p])),
     ["anthropic", "thinking", "budgetTokens"], ["anthropic", "taskBudget", "total"], ["anthropic", "taskBudget", "remaining"],
-    ["anthropic", "fallbacks", "*", "max_tokens"], ...under(GOOGLE, [["thinkingConfig", "thinkingBudget"]]), ["bedrock", "reasoningConfig", "budgetTokens"],
+    ["anthropic", "fallbacks", "*", "max_tokens"], ...under(GOOGLE, [["thinkingConfig", "thinkingBudget"]]), ...under(BEDROCK, [["reasoningConfig", "budgetTokens"]]),
   ],
   schemas: [],
 };
@@ -516,7 +566,7 @@ const MESSAGE_PATHS: OptionPaths = {
       ["signature"], ["redactedData"], ["toolChanges", "*", "type"], ["toolChanges", "*", "toolName"], ["toolChanges", "*", "tool", "type"],
       ["toolChanges", "*", "tool", "id"], ["toolChanges", "*", "tool", "name"],
     ]),
-    ...under(["bedrock"], [["signature"], ["redactedData"]]),
+    ...under(BEDROCK, [["signature"], ["redactedData"]]),
     ...under(GOOGLE, [["thoughtSignature"]]),
   ],
   numbers: [],
@@ -575,10 +625,20 @@ const SETTINGS_PATHS: OptionPaths = {
     ]),
     // token ids and their biases; the call's headers (credentials)
     ["logit_bias", "*"], ["logitBias", "*"], ["headers", "*"],
+    // message-like settings: the types of Anthropic's system blocks and of the Responses API's items, their content
+    // parts and summary parts, and reasoning sent back encrypted (as Python's _SETTINGS_PATHS has them; since 1.7.3,
+    // TR6: provider_settings.py compares the two lists)
+    ["system", "*", "type"], ["system", "*", "cache_control", "type"],
+    ...under(["input", "instructions"], [["*", "type"], ["*", "content", "*", "type"], ["*", "summary", "*", "type"], ["*", "encrypted_content"]]),
   ],
   numbers: [
     ...numbersAt([]), ["thinking", "budget_tokens"], ["thinking", "budgetTokens"], ["thinkingConfig", "thinkingBudget"],
     ["thinking_config", "thinking_budget"], ...numbersAt(["generationConfig"]), ...numbersAt(["generation_config"]),
+    // Amazon Bedrock's inference config and the model fields it passes on, Ollama's options, and the thinking budgets
+    // inside them and in Google's generation config (as Python's _SETTINGS_PATHS has them; since 1.7.3, TR6)
+    ...["inferenceConfig", "inference_config", "additionalModelRequestFields", "additional_model_request_fields", "options"].flatMap((top) => numbersAt([top])),
+    ["generationConfig", "thinkingConfig", "thinkingBudget"], ["generation_config", "thinking_config", "thinking_budget"],
+    ["additionalModelRequestFields", "thinking", "budget_tokens"], ["additional_model_request_fields", "thinking", "budget_tokens"],
   ],
   schemas: [
     ["response_format", "json_schema", "schema"], ["text", "format", "schema"], ["tools", "*", "parameters"], ["tools", "*", "input_schema"],
@@ -680,6 +740,116 @@ const mapped = (x: unknown, f: (key: string, value: unknown) => unknown): unknow
 };
 
 const CACHE_MAX = 256;
+
+/** Data nested deeper than this (arrays and objects in one another) is masked as the JSON it gives, read with the
+ *  runtime's JSON (which goes as deep as the data does), not by a walk of the call stack: since 1.7.3 (G16 of the vault
+ *  guarantee note), data that 1.7.2 refused to send, about 2,000 levels down, is masked and sent. Below it the walks are
+ *  those of 1.7.2. The JSON of a value is masked as a received JSON document is, which reads it as data is read. */
+let DEEP = 500;
+/** For tests only (the package does not export it): another depth limit, to compare the two walks; the old one back. */
+export const setDeep = (n: number): number => {
+  const was = DEEP;
+  DEEP = n;
+  return was;
+};
+
+/** What the runtime's JSON writes of `x` as the value of `key`, read back (GONE when it writes nothing): JSON.stringify
+ *  and JSON.parse go as deep as the data does. */
+const jsonTree = (x: unknown, key: string): unknown => {
+  const holder: Record<string, unknown> = {};
+  Object.defineProperty(holder, key, { value: x, enumerable: true, writable: true, configurable: true });
+  const back = (JSON.parse(JSON.stringify(holder)) as Record<string, unknown>)[key];
+  return back === undefined ? GONE : back;
+};
+
+/** Whether `x` (plain data) holds arrays and objects nested more than `n` deep, looked at with a stack of its own; an
+ *  object met again is looked at once (a loop is left to the walk, which fails on it as before). */
+export const deeperThan = (x: unknown, n: number): boolean => {
+  const stack: [unknown, number][] = [[x, 0]];
+  const seen = new Set<object>();
+  while (stack.length > 0) {
+    const [y, d] = stack.pop()!;
+    if (y === null || typeof y !== "object" || seen.has(y)) continue;
+    if (d >= n) return true;
+    seen.add(y);
+    for (const z of Array.isArray(y) ? y : Object.values(y)) if (z !== null && typeof z === "object") stack.push([z, d + 1]);
+  }
+  return false;
+};
+
+/** What a middleware keeps of the detector (since 1.7.3; OD29 of its release standard): the results for the texts of
+ *  the last call, and for at most CACHE_MAX other texts, the most recently used last. A call runs from `begin()` to the
+ *  function it returns; calls that overlap are one. Outside a call a result is kept with the others. A key of another
+ *  vault generation drops everything kept (the vault was cleared). Nothing of it is written anywhere. */
+class Kept<T> {
+  /** the texts of the call under way */
+  private current = new Map<string, T>();
+  /** the texts of the last call */
+  private last = new Map<string, T>();
+  /** at most CACHE_MAX others, the most recently used last */
+  private others = new Map<string, T>();
+  private open = 0;
+  private generation: unknown;
+
+  begin(): () => void {
+    this.open++;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      if (--this.open === 0) {
+        // the call's texts become the last call's; what the last call read and this one did not joins the others
+        for (const [k, v] of this.last) this.other(k, v);
+        this.last = this.current;
+        this.current = new Map();
+      }
+    };
+  }
+
+  private other(key: string, v: T): void {
+    this.others.delete(key);
+    this.others.set(key, v);
+    if (this.others.size > CACHE_MAX) this.others.delete(this.others.keys().next().value as string);
+  }
+
+  private at(generation: unknown): void {
+    if (generation === this.generation) return;
+    this.generation = generation;
+    this.current.clear();
+    this.last.clear();
+    this.others.clear();
+  }
+
+  get(key: string, generation: unknown): T | undefined {
+    this.at(generation);
+    const now = this.current.get(key);
+    if (now !== undefined) return now;
+    const v = this.last.get(key) ?? this.others.get(key);
+    if (v !== undefined) this.set(key, v, generation);
+    return v;
+  }
+
+  set(key: string, v: T, generation: unknown): void {
+    this.at(generation);
+    this.last.delete(key);
+    if (this.open > 0) {
+      this.others.delete(key);
+      this.current.set(key, v);
+    } else this.other(key, v);
+  }
+
+  delete(key: string): void {
+    this.current.delete(key);
+    this.last.delete(key);
+    this.others.delete(key);
+  }
+
+  /** How many texts' results are kept, as of the vault generation `generation` (a change drops them all). */
+  count(generation: unknown): number {
+    this.at(generation);
+    return this.current.size + this.last.size + this.others.size;
+  }
+}
 
 /** `value` as the JSON it gives (what a provider would send for it: a class instance's own enumerable fields, what
  *  `toJSON` gives, a `Date` as its ISO text), built once by `plainTree`: `value` itself only when it is plain JSON data,
@@ -849,6 +1019,9 @@ export function plainTree(value: unknown, o: TreeOptions = {}): unknown {
    *  leaves out of an object (undefined, a function, a symbol). */
   const walk = (x: unknown, key: string, slot: Slot | undefined, fields = false): unknown => {
     if (keep && keep(path, x)) return x;
+    // data deeper than DEEP: what the runtime's JSON writes of it, read back (its toJSON called with its key, each
+    // getter once, a loop or a BigInt failing the call), since 1.7.3 (G16)
+    if (path.length > DEEP && slot === undefined && x !== null && (typeof x === "object" || typeof x === "function")) return jsonTree(x, key);
     if (memo === undefined || x === null || typeof x !== "object") return build(x, key, slot, fields);
     if (memo.has(x)) {
       // (walked as this reader walks it: what another kept as it is, a client in a model's field, is built here)
@@ -1117,19 +1290,19 @@ export function createMasker(options: MaskerOptions): Masker {
     throw new TypeError('[@newmean-ai/pii] a vault numbers the placeholders and restores the answer: `redact` can only be { mode: "tag" } with it');
   // without a vault: the masked text; with one: the spans the model found (the vault is applied again on every call, so
   // values it learned later are covered too). Both are kept per detector setting (sensitivity) and vault generation.
-  const texts = new Map<string, Promise<string>>();
-  const found = new Map<string, Promise<Span[]>>();
+  // (since 1.7.3: the texts of the last call and at most 256 others, `Kept`)
+  const texts = new Kept<Promise<string>>();
+  const found = new Kept<Promise<Span[]>>();
   const ready = () => (redactor ??= createRedactor(options.create));
   const stamp = (r: Redactor, text: string) => `${vault?.generation ?? ""}|${(r as Partial<Redactor>).sensitivity ?? ""}|${text}`;
-  const cached = <T>(cache: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> => {
-    let out = cache.get(key);
-    if (out !== undefined) cache.delete(key); // most recently used last
-    else {
+  const cached = <T>(cache: Kept<Promise<T>>, key: string, make: () => Promise<T>): Promise<T> => {
+    const generation = vault?.generation;
+    let out = cache.get(key, generation);
+    if (out === undefined) {
       out = make();
       out.catch(() => cache.delete(key)); // a failed call is not remembered
+      cache.set(key, out, generation);
     }
-    cache.set(key, out);
-    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
     return out;
   };
 
@@ -1185,7 +1358,8 @@ export function createMasker(options: MaskerOptions): Masker {
     const keep = s.model ? new Set(tags.filter((t) => v.value(t) !== undefined)) : c.system ? new Set(tags) : undefined;
     const out = redactReadings(s.text, spans, v, { keep, loose: s.loose, through });
     if (c.tags) for (const t of [...out.tags, ...(s.recorded ?? [])]) c.tags.add(t);
-    return s.model && !through ? distinctModelKeys(s.text, out.text) : out.text;
+    // (in one piece: a rope in a request body takes JSON.stringify off its fast path, see `sequential`)
+    return sequential(s.model && !through ? distinctModelKeys(s.text, out.text) : out.text);
   };
   /** A model's text that is a JSON document (an earlier structured answer), `before` and `after` it was masked as text:
    *  the keys of one object that masking made the same are told apart again as in a received document (" #2"), and keys
@@ -1298,7 +1472,8 @@ export function createMasker(options: MaskerOptions): Masker {
   /** The keys of one object after masking, different from one another again where masking made two the same ("Al"
    *  and "%41l" are both "[PERSON_1]"): the later one gets " #2", " #3", ..., so that no field is lost. Keys that were
    *  the same before (JSON text can repeat a key) stay the same: each gets what the first of them became. */
-  const distinctKeys = (before: readonly string[], after: readonly string[]): string[] => {
+  // (`sep`: what goes before the number; "-" in a map of a field that takes only some characters, stringField)
+  const distinctKeys = (before: readonly string[], after: readonly string[], sep = " #"): string[] => {
     const used = new Set<string>();
     const masked = new Set<string>();
     const all = new Set(after); // (a new key must not be one the object has further on either)
@@ -1310,9 +1485,9 @@ export function createMasker(options: MaskerOptions): Masker {
       let out = key;
       if (used.has(key) && (key !== before[i] || masked.has(key))) {
         let n = next.get(key) ?? 2;
-        while (used.has(`${key} #${n}`) || all.has(`${key} #${n}`)) n++;
+        while (used.has(`${key}${sep}${n}`) || all.has(`${key}${sep}${n}`)) n++;
         next.set(key, n + 1);
-        out = `${key} #${n}`;
+        out = `${key}${sep}${n}`;
       }
       used.add(out);
       if (key !== before[i]) masked.add(key);
@@ -1354,9 +1529,17 @@ export function createMasker(options: MaskerOptions): Masker {
   };
 
   const masker: Masker = {
+    begin() {
+      const a = found.begin();
+      const b = texts.begin();
+      return () => {
+        a();
+        b();
+      };
+    },
     mask(text, c = {}) {
       if (text === "") return Promise.resolve(text);
-      if (!vault) return ready().then((r) => cached(texts, stamp(r, text), () => r.redact(text, options.redact).then((x) => x.text)));
+      if (!vault) return ready().then((r) => cached(texts, stamp(r, text), () => r.redact(text, options.redact).then((x) => sequential(x.text))));
       const ctx = { ...c, generation: c.generation ?? vault.generation };
       const s = source(vault, text, ctx);
       const view = reading(s);
@@ -1366,7 +1549,7 @@ export function createMasker(options: MaskerOptions): Masker {
       if (!vault || text === "") return text;
       return c.system ? hideText(vault, text, c) : apply(vault, source(vault, text, c), [], c);
     },
-    async value(value, c = {}, detect) {
+    async value(value, c = {}, detect, depth) {
       if (typeof value === "string") {
         const tag = vault && wholeValue(vault, value, c);
         if (tag) return tag;
@@ -1377,11 +1560,20 @@ export function createMasker(options: MaskerOptions): Masker {
       // (anything else that is not an object stays: NaN is not NaN, so it must not be compared below; the 1.7.1
       // release gate 4 found a NaN in tool input recursing until the stack ran out)
       if (value === null || typeof value !== "object") return value;
-      if (Array.isArray(value)) return Promise.all(value.map((x) => masker.value(x, c, detect)));
-      if (isRecord(value)) return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([k, x]) => [k, await masker.value(x, c, detect)])));
+      // (data nested deeper than DEEP: its JSON, each string and number masked as above, in the order of the text, keys
+      // as they are; read back. Since 1.7.3, G16. `depth`: where the walk is, so that only its start looks)
+      if (!depth && (Array.isArray(value) || isRecord(value)) && deeperThan(value, DEEP)) {
+        const text = JSON.stringify(value);
+        const all = (jsonTokens(text) ?? []).filter((t) => t.kind !== "key");
+        const values = all.map((t) => (t.kind === "number" ? ((vault && wholeNumber(vault, t.value, c)) ?? t.value) : masker.value(t.value, c, detect)));
+        return JSON.parse(replaceJsonStrings(text, all, (await Promise.all(values)) as string[]));
+      }
+      const below = (depth ?? 0) + 1;
+      if (Array.isArray(value)) return Promise.all(value.map((x) => masker.value(x, c, detect, below)));
+      if (isRecord(value)) return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([k, x]) => [k, await masker.value(x, c, detect, below)])));
       // a class instance, or anything else that is not plain data: masked as the JSON it gives, built once (a fresh
       // plain tree; what JSON cannot write fails the call, since 1.7.2, release gate 8: it was given back as it was)
-      return masker.value(plainTree(value), c, detect);
+      return masker.value(plainTree(value), c, detect, depth);
     },
     async json(text, c = {}, detect) {
       const tokens = jsonStringValues(text);
@@ -1431,7 +1623,50 @@ export function createMasker(options: MaskerOptions): Masker {
       };
       // `slot`: x stands where the framework's objects of that slot stand (a part, a block, a tool call, a tool's
       // output, a file's data); undefined: x is data, at any depth and whatever types its objects give themselves
+      // (how many walks are open: past DEEP, data is walked by `deepData`, with a stack of its own; since 1.7.3, G16)
+      let level = 0;
       const walk = (x: unknown, slot: Slot | undefined): unknown => {
+        if (level > DEEP && !slot && (Array.isArray(x) || (isRecord(x) && typeof x.toJSON !== "function"))) return deepData(x);
+        level++;
+        try {
+          return walkOne(x, slot);
+        } finally {
+          level--;
+        }
+      };
+      /** `walk` for data (arrays and plain objects) with a stack of its own: each string, number and key as `walk` and
+       *  `fields` (kind "data") read them, in the same order; anything else through `walk`. */
+      const deepData = (root: unknown[] | Record<string, unknown>): unknown => {
+        type Frame = { x: unknown[] | Record<string, unknown>; keys?: string[]; from: unknown[]; out: unknown[] | Record<string, unknown>; i: number; changed: boolean };
+        const open = (x: unknown[] | Record<string, unknown>): Frame => {
+          if (Array.isArray(x)) return { x, from: x, out: [], i: 0, changed: false };
+          const entries = Object.entries(x);
+          const keys = distinctKeys(entries.map(([k]) => k), entries.map(([k]) => hideKey(v, k, ctx, true)));
+          return { x, keys, from: entries.map((e) => e[1]), out: {}, i: 0, changed: keys.some((k, n) => k !== entries[n][0]) };
+        };
+        const put = (fr: Frame, i: number, y: unknown, next: unknown) => {
+          if (fr.keys) Object.defineProperty(fr.out, fr.keys[i], { value: next, enumerable: true, writable: true, configurable: true });
+          else (fr.out as unknown[])[i] = next;
+          if (next !== y) fr.changed = true;
+        };
+        const stack: Frame[] = [open(root)];
+        for (;;) {
+          const fr = stack[stack.length - 1];
+          if (fr.i < fr.from.length) {
+            const i = fr.i++;
+            const y = fr.from[i];
+            if (Array.isArray(y) || (isRecord(y) && typeof y.toJSON !== "function")) stack.push(open(y));
+            else put(fr, i, y, walk(y, undefined));
+            continue;
+          }
+          stack.pop();
+          const result = fr.changed ? fr.out : fr.x;
+          if (stack.length === 0) return result;
+          const parent = stack[stack.length - 1];
+          put(parent, parent.i - 1, fr.x, result);
+        }
+      };
+      const walkOne = (x: unknown, slot: Slot | undefined): unknown => {
         if (typeof x === "string") return text(x);
         // in data, a number that is a known value as a whole (a phone number) becomes its placeholder
         if (typeof x === "number" && !slot && Number.isFinite(x)) return wholeNumber(v, String(x), ctx) ?? x;
@@ -1515,6 +1750,24 @@ export function createMasker(options: MaskerOptions): Masker {
         if (typeof x === "number" && Number.isFinite(x)) return wholeNumber(v, String(x), ctx) ?? x;
         return mapped(x, (_k, y) => example(y));
       };
+      // the value of a keyword the schema reader does not know: data, its strings, numbers and keys (two keys that
+      // become one placeholder stay two)
+      const data = (x: unknown): unknown => {
+        if (typeof x === "string") return text(x);
+        if (typeof x === "number" && Number.isFinite(x)) return wholeNumber(v, String(x), ctx) ?? x;
+        if (Array.isArray(x)) return mapped(x, (_i, y) => data(y));
+        if (!isRecord(x)) return x;
+        const entries = Object.entries(x);
+        const keys = distinctKeys(entries.map(([k]) => k), entries.map(([k]) => hideKey(v, k, ctx, true)));
+        let changed = false;
+        const out: Record<string, unknown> = {};
+        entries.forEach(([k, y], n) => {
+          const next = data(y);
+          if (next !== y || keys[n] !== k) changed = true;
+          Object.defineProperty(out, keys[n], { value: next, enumerable: true, writable: true, configurable: true });
+        });
+        return changed ? out : x;
+      };
       // a schema (an object; true and false are schemas too), or a list of them
       const sub = (x: unknown): unknown => (Array.isArray(x) ? mapped(x, (_i, s) => sub(s)) : walk(x, false));
       const walk = (x: unknown, top: boolean): unknown =>
@@ -1524,8 +1777,10 @@ export function createMasker(options: MaskerOptions): Masker {
               if (SCHEMA_TEXT.has(k)) return typeof y === "string" ? (k === "title" && top && keepTitle ? y : text(y)) : y;
               if (SCHEMA_EXAMPLES.has(k)) return example(y); // (examples are data)
               if (SCHEMA_MAPS.has(k)) return mapped(y, (_name, s) => sub(s)); // a property name, a definition's name -> schema
-              if (SCHEMA_SUBSCHEMAS.has(k)) return sub(y);
-              return y; // a literal constraint (const, enum, default, pattern), and any other keyword: as written
+              if (SCHEMA_SUBSCHEMAS.has(k) || SCHEMA_WRAPPERS.has(k)) return sub(y);
+              if (SCHEMA_KEPT.has(k)) return y; // a type, a literal constraint (const, enum, default, pattern), a reference
+              if (top && k === "name") return y; // (the name of a schema given as { name, schema }: a response format's)
+              return data(y); // any other keyword: data (since 1.7.3)
             });
       return walk(tree, true) as T;
     },
@@ -1546,9 +1801,18 @@ export function createMasker(options: MaskerOptions): Masker {
       const number = (x: number): unknown => {
         const tag = empty || !Number.isFinite(x) ? undefined : wholeNumber(v, String(x), ctx);
         if (tag === undefined) return x;
-        if (strings?.(path))
+        // (AI SDK options: only where the call's own adapter reads them, `strings`; model settings go to the call's model)
+        if (strings?.(path) || (top === "settings" && stringField(top, message, path)))
           throw new TypeError(`[@newmean-ai/pii] ${[name, ...path].join(".")} is a number the vault holds, where the provider's adapter takes only a string; a placeholder would turn a request it refuses into one it sends, so the call is not sent`);
-        return tag;
+        const field = stringField(top, message, path);
+        return field ? bareTags("", tag, field === "label") : tag;
+      };
+      // a string or a key at a field of only some characters (stringField): its placeholders without brackets, never
+      // restored (not the call's own)
+      const fieldText = (x: string, field: StringField) => {
+        const own = { ...ctx, tags: undefined };
+        const hidden = wholeValue(v, x, own) ?? hideText(v, x, own);
+        return bareTags(x, hidden, field === "label");
       };
       /** The path tree's nodes the path `p` (from the top) reaches. */
       const reached = (p: readonly (string | number)[]): PathNode[] => {
@@ -1575,7 +1839,11 @@ export function createMasker(options: MaskerOptions): Masker {
       const walk = (x: unknown, nodes: readonly PathNode[]): unknown => {
         if (nodes.some((n) => n.rest && n.id)) return x; // a provider's identifiers or credentials, whole
         const id = nodes.some((n) => n.id);
-        if (typeof x === "string") return id ? x : text(x);
+        if (typeof x === "string") {
+          if (id || x === "" || empty) return x;
+          const field = stringField(top, message, path);
+          return field ? fieldText(x, field) : text(x);
+        }
         if (typeof x === "number") return id || nodes.some((n) => n.number) ? x : number(x);
         if (x === null || typeof x !== "object") return x;
         // a JSON schema there is read as `schema` reads it (a library's schema object stays: the framework writes it)
@@ -1590,7 +1858,15 @@ export function createMasker(options: MaskerOptions): Masker {
         const kept = (key: string, n: number) => steps[n].length > 0 || named(key) || (top === "tools" && path.length === 0);
         const keys = empty
           ? entries.map(([key]) => key)
-          : distinctKeys(entries.map(([key]) => key), entries.map(([key], n) => (kept(key, n) ? key : hideKey(v, key, ctx, true))));
+          : distinctKeys(
+              entries.map(([key]) => key),
+              entries.map(([key], n) => {
+                if (kept(key, n)) return key;
+                const field = stringField(top, message, [...path, key]);
+                return field ? fieldText(key, field) : hideKey(v, key, ctx, true);
+              }),
+              stringField(top, message, [...path, ""]) ? "-" : " #",
+            );
         let changed = false;
         const out: Record<string, unknown> = {};
         entries.forEach(([key, y], n) => {
@@ -1657,12 +1933,15 @@ export function createMasker(options: MaskerOptions): Masker {
       if (last === 0) return hidden;
       // the rest of the name hidden as it is written, now with those values out of it
       out += name.slice(last);
-      return bareTags(out, hideText(v, out, ctx));
+      return sequential(bareTags(out, hideText(v, out, ctx)));
     },
     async data(value, c = {}, detect) {
       // the tree a provider writes of it, built once (what is masked is what is sent)
       const data = plainTree(value);
       if (!vault) return masker.value(data, c, detect);
+      // (data nested deeper than DEEP: its JSON, masked as a received JSON document is, which reads values, numbers and
+      // keys as below; read back. Since 1.7.3, G16)
+      if (deeperThan(data, DEEP)) return JSON.parse(await masker.received(JSON.stringify(data), c, detect));
       // strings, and numbers as they would be written (a card or phone number can be a JSON number)
       const items: { key?: string; value: string; number?: boolean }[] = [];
       const leaf = (v: unknown) => typeof v === "string" || (typeof v === "number" && Number.isFinite(v));
@@ -1691,6 +1970,7 @@ export function createMasker(options: MaskerOptions): Masker {
       return rebuild(data);
     },
   };
+  keptTexts.set(masker, () => found.count(vault?.generation) + texts.count(vault?.generation));
   return masker;
 }
 

@@ -306,15 +306,57 @@ def cli_is_fma(cli):
     return b'"fma": true' in p.stdout
 
 
+_js_relaxed = {}
+
+
+def js_default_relaxed(node):
+    """Whether the npm package picks its relaxed-SIMD (fused) build by default on this node (js_detect.mjs engine asks the
+    package's own check); None when it cannot tell. The JS side of the parity runs that default ("auto"), the path a user
+    of this Node gets: Node 20 has no relaxed SIMD without a flag, so the package takes its SIMD128 build there."""
+    if node not in _js_relaxed:
+        p = subprocess.run([node, str(HERE / "js_detect.mjs"), "engine", str(JS_DIST)], capture_output=True, text=True)
+        out = p.stdout.strip()
+        _js_relaxed[node] = {"relaxed": True, "simd128": False}.get(out) if p.returncode == 0 else None
+    return _js_relaxed[node]
+
+
+_matching = {}
+
+
+def matching_cli(cli, relaxed):
+    """A pii_cli with the arithmetic of the package's default build: cli itself when it agrees (fused for relaxed SIMD,
+    plain for SIMD128), else one built from this core into build/parity-fma (make FMA=1) or build/parity-plain (make
+    NOFMA=1, bit-identical to the baseline wasm build on arm64). None when it cannot be built."""
+    if relaxed is None or cli_is_fma(cli) == relaxed:
+        return cli
+    key = (str(cli), relaxed)
+    if key not in _matching:
+        sub = "parity-fma" if relaxed else "parity-plain"
+        flag = "FMA=1" if relaxed else "NOFMA=1"
+        target = CORE / "build" / sub / "pii_cli"
+        p = subprocess.run(["make", "-s", flag, f"B=build/{sub}", f"build/{sub}/pii_cli"], cwd=CORE, capture_output=True, text=True)
+        _matching[key] = target if p.returncode == 0 and target.exists() and cli_is_fma(target) == relaxed else None
+        if _matching[key] is None:
+            print(f"  (make {flag} B=build/{sub} failed: {(p.stderr or p.stdout)[-300:]})")
+    return _matching[key]
+
+
 def test_js():
     """Spans of the native core vs the npm package's own WebAssembly engine on the same rows (expected: identical)."""
-    fma = cli_is_fma(CLI)
-    print(f"[js] spans identical to the npm package's WebAssembly engine ({'relaxed SIMD' if fma else 'baseline SIMD128'} build)")
+    print("[js] spans identical to the npm package's WebAssembly engine (its default build on this node)")
     if os.environ.get("PII_JS") == "0":
         return skip("PII_JS=0")
     node = shutil.which("node")
     if not node or not (JS_DIST / "index.js").exists():
         return skip("node or js/dist absent (cd js && npm run build)")
+    relaxed = js_default_relaxed(node)
+    if relaxed is None:
+        return check(False, "the package's default build on this node could not be read (js_detect.mjs engine)")
+    cli = matching_cli(CLI, relaxed)
+    if cli is None:
+        return check(False, f"no C build with the arithmetic of the package's {'relaxed SIMD' if relaxed else 'SIMD128'} build")
+    print(f"  node {subprocess.run([node, '--version'], capture_output=True, text=True).stdout.strip()}: the package picks its "
+          f"{'relaxed SIMD (fused)' if relaxed else 'SIMD128'} build; C: {cli.relative_to(CORE) if cli.is_relative_to(CORE) else cli}")
     runs = RUNS if os.environ.get("PII_JS") == "all" else JS_RUNS
     for size, variant, bias in runs:
         if SIZES and size not in SIZES:
@@ -327,10 +369,10 @@ def test_js():
             continue
         rows = read_jsonl(fix)
         texts = [r["text"] for r in rows]
-        got = c_spans.get((size, variant, bias)) or run_cli(CLI, ["detect", onnx, tok, -bias], texts)
+        got = (c_spans.get((size, variant, bias)) if cli == CLI else None) or run_cli(cli, ["detect", onnx, tok, -bias], texts)
         payload = "".join(json.dumps({"text": t}) + "\n" for t in texts)
         t0 = time.time()
-        p = subprocess.run([node, str(HERE / "js_detect.mjs"), str(JS_DIST), str(MODELS / f"pii-{size}"), size, variant, str(-bias), "1" if fma else "0"],
+        p = subprocess.run([node, str(HERE / "js_detect.mjs"), str(JS_DIST), str(MODELS / f"pii-{size}"), size, variant, str(-bias), "auto"],
                            input=payload.encode(), capture_output=True)
         ms = (time.time() - t0) * 1e3
         if p.returncode:
@@ -732,12 +774,24 @@ def test_table_apply(cli, label="table steps"):
             print(f"    {json.dumps({k: v for k, v in r.items() if k != 'spans'})[:120]}\n      c only {diff[0]}\n      js only {diff[1]}")
 
 
-def js_table(size, variant, rows, fma):
+def js_table_cli(cli):
+    """The C build to compare with js_table (the package's default build on this node), or (None, why)."""
+    node = shutil.which("node")
+    if os.environ.get("PII_JS") == "0" or not node or not (JS_DIST / "index.js").exists():
+        return cli, None
+    relaxed = js_default_relaxed(node)
+    if relaxed is None:
+        return None, "the package's default build on this node could not be read (js_detect.mjs engine)"
+    m = matching_cli(cli, relaxed)
+    return (m, None) if m is not None else (None, "no C build with the arithmetic of the package's default build")
+
+
+def js_table(size, variant, rows):
     node = shutil.which("node")
     if os.environ.get("PII_JS") == "0" or not node or not (JS_DIST / "index.js").exists():
         return None, "node or js/dist absent (cd js && npm run build)"
     payload = "".join(json.dumps(r) + "\n" for r in rows)
-    p = subprocess.run([node, str(HERE / "js_table.mjs"), str(JS_DIST), str(MODELS / f"pii-{size}"), size, variant, "0", "1" if fma else "0"],
+    p = subprocess.run([node, str(HERE / "js_table.mjs"), str(JS_DIST), str(MODELS / f"pii-{size}"), size, variant, "0", "auto"],
                        input=payload.encode(), capture_output=True)
     if p.returncode:
         return None, f"node failed: {p.stderr.decode()[-600:]}"
@@ -750,7 +804,10 @@ def test_table(cli, sizes=(("nano", "q4"), ("medium", "q4e")), label="table", js
     print(f"[{label}] table mode and grapheme snapping")
     inputs = table_inputs(n_gen)
     n_gen = sum(1 for _, g, _ in inputs if g)  # generated tables with known cells (not the wrong-delimiter ones)
-    fma = cli_is_fma(CLI)
+    if js:  # the C side has the arithmetic of the package's default build on this node
+        cli, why = js_table_cli(cli)
+        if cli is None:
+            return check(False, f"table parity: {why}")
     for size, variant in sizes:
         if SIZES and size not in SIZES:
             continue
@@ -760,7 +817,7 @@ def test_table(cli, sizes=(("nano", "q4"), ("medium", "q4e")), label="table", js
             continue
         rows = [r for r, _, _ in inputs]
         t0 = time.time()
-        jsr, why = js_table(size, variant, rows, fma) if js else (None, "not run here")
+        jsr, why = js_table(size, variant, rows) if js else (None, "not run here")
         js_ms = (time.time() - t0) * 1e3
         if jsr is None:
             skip(f"{size} {variant}: parity with detectTable: {why}")
@@ -1014,7 +1071,10 @@ def test_lists(cli, label="lists", js=True):
         spans = [[a, min(len(t), a + rng.randint(2, 8)), "PERSON", 1] for a in rng.sample(words_at, min(4, len(words_at)))] if words_at else []
         allow, block = gen_lists(rng, t, sorted(spans))
         mrows.append(dict(r, allow=allow, block=block, words=k % 3 != 0))
-    jsr, why = js_table(size, variant, mrows, cli_is_fma(CLI))
+    cli, why = js_table_cli(cli)
+    if cli is None:
+        return check(False, f"{size} {variant} with lists: {why}")
+    jsr, why = js_table(size, variant, mrows)
     if jsr is None:
         return skip(f"{size} {variant} with lists: {why}")
     payload = "".join(json.dumps(dict(r, extra=j.get("extra", []))) + "\n" for r, j in zip(mrows, jsr))

@@ -38,6 +38,7 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          PII_SKIP_TIMING: "1"  # the timing tests run alone in android.yml's timing step (CI3)
       - name: Bundle
         run: |
           v=${GITHUB_REF_NAME#android-v}

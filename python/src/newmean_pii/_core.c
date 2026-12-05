@@ -11,6 +11,7 @@
 
 #include "pii.h"
 #include "internal.h" /* pii_model_logits, pii_kernel_inputs, pii_kernel_select (tests only) */
+#include "_search.h"  /* the vault's search (readings, Trie): Python package only */
 
 typedef struct {
   PyObject_HEAD
@@ -352,9 +353,14 @@ static int read_terms(PyObject *list, pii_term **terms, size_t *n_terms) {
   }
   for (Py_ssize_t i = 0; i < n; i++) {
     PyObject *item = PyList_GetItem(list, i);
-    const char *p;
+    PyObject *bytes;
+    char *p;
     Py_ssize_t len;
-    if (!item || !PyArg_ParseTuple(item, "y#i", &p, &len, &t[i].label)) {
+    /* No "#" format here (or anywhere in this file): its length is an int or a Py_ssize_t depending on the headers the
+     * abi3 extension was built with and the interpreter it runs on. Built with 3.13 headers and run on 3.9, "y#" wrote
+     * an int into this Py_ssize_t, and the list tests failed on CPython 3.9.6 (1.7.3 standard, TR7). The bytes object is
+     * held by the list, so p stays valid while the terms are read. */
+    if (!item || !PyArg_ParseTuple(item, "Si", &bytes, &t[i].label) || PyBytes_AsStringAndSize(bytes, &p, &len) < 0) {
       free(t);
       return -1;
     }
@@ -462,6 +468,9 @@ static PyMethodDef module_methods[] = {
     {"model_file", f_model_file, METH_VARARGS, "model_file(size, file) -> (path, bytes, sha256) or None"},
     {"default_variant", f_default_variant, METH_VARARGS, "default_variant(size) -> \"q4\" | \"q4e\" | None"},
     {"lists_create", f_lists_create, METH_VARARGS, "lists_create(allow, block) -> Lists, or (list, index, reason) for an invalid entry"},
+    {"space_reading", search_space_reading, METH_VARARGS, "space_reading(text) -> _space_reading of _vault.py: None, or (reading, map); a map is a Map of its places"},
+    {"first_past", search_first_past, METH_VARARGS, "first_past(ranges, a) -> the first i with ranges[i][1] > a (scanning from 0)"},
+    {"readings", search_readings, METH_VARARGS, "readings(text, reach) -> escaped_readings of _vault.py: [(reading, map, core_a, core_b)], or [(reading, map)] when reach is None; a map is a Map of its places"},
     {NULL, NULL, 0, NULL},
 };
 
@@ -490,6 +499,7 @@ static int module_exec(PyObject *mod) {
     Py_DECREF(labels);
     return -1;
   }
+  if (search_exec(mod) < 0) return -1;
   if (PyModule_AddStringConstant(mod, "VERSION", PII_VERSION) < 0 ||
       PyModule_AddStringConstant(mod, "MODEL_VERSION", PII_MODEL_VERSION) < 0 ||
       PyModule_AddStringConstant(mod, "DEFAULT_SIZE", PII_DEFAULT_SIZE) < 0 ||

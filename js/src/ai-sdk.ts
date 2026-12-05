@@ -18,7 +18,7 @@
 // The `ai` package is not a dependency: the middleware is a plain object in the shape `wrapLanguageModel` takes, and the
 // prompt and results are read structurally (messages with a role and a string or an array of parts; content parts and
 // stream parts by their `type`), the same in provider specifications v2, v3 and v4.
-import { AI_SDK_MESSAGE, AI_SDK_SHAPES, createMasker, plainTree, recordTags, relaxedSchema, storedAs, toolTest, type MaskContext, type MaskerOptions } from "./masker.js";
+import { AI_SDK_MESSAGE, AI_SDK_SHAPES, createMasker, keptTexts, plainTree, recordTags, relaxedSchema, storedAs, toolTest, type MaskContext, type MaskerOptions } from "./masker.js";
 import { vaultUnchanged } from "./redactor.js";
 import { jsonDocument, restoreAnswer, restoreJson, type VaultRestorer } from "./vault.js";
 
@@ -87,19 +87,47 @@ const parseJson = (s: unknown) => {
 // masked the request was sent). `endpoints`: only for the adapters whose `provider` id matches (OpenAI Responses takes
 // any JSON in `metadata`). "*": any key.
 const OPENAI_STRINGS = [{ paths: [["user"], ["safetyIdentifier"], ["promptCacheKey"]] }, { paths: [["metadata", "*"]], endpoints: /\.(chat|completion)$/ }];
+// (1.7.3 standard, TR5: Google labels and Bedrock request metadata, which the provider also restricts to some
+// characters; masker.ts writes the placeholders there without brackets)
+const GOOGLE_STRINGS = [{ paths: [["labels", "*"]] }];
+const BEDROCK_STRINGS = [{ paths: [["requestMetadata", "*"]] }];
 const ADAPTER_STRINGS: ReadonlyMap<string, readonly { paths: string[][]; endpoints?: RegExp }[]> = new Map(Object.entries({
   openai: OPENAI_STRINGS,
   azure: OPENAI_STRINGS,
   anthropic: [{ paths: [["metadata", "userId"]] }],
+  google: GOOGLE_STRINGS,
+  vertex: GOOGLE_STRINGS,
+  googleVertex: GOOGLE_STRINGS,
+  bedrock: BEDROCK_STRINGS,
+  amazonBedrock: BEDROCK_STRINGS,
 }));
-/** Whether the value at `path` of the call's provider options (from the provider's key) is a field the call's own
- *  adapter takes only as a string: the adapter reads the options under its provider id's first part (and OpenAI's
- *  adapters those under "openai" as well). False when the call's model is not known. */
-const adapterStrings = (model: unknown) => {
-  const id = (model as { provider?: unknown } | null | undefined)?.provider;
-  if (typeof id !== "string") return undefined;
+/** The names of a call's provider options that the call's own adapter reads, by its provider id and the version of the
+ *  language-model specification it implements (training/scripts/sdk_checks/http_bodies/provider_ids.mjs lists what each
+ *  installed adapter reads): its provider id's first part; OpenAI's adapters "openai" too; @ai-sdk/google
+ *  ("google.generative-ai") "google"; @ai-sdk/google-vertex ("google.vertex.chat") "google", from v3 "vertex", from v4
+ *  "googleVertex"; @ai-sdk/amazon-bedrock ("amazon-bedrock") "bedrock", from v4 "amazonBedrock". */
+function adapterReads(id: string, spec: number): Set<string> {
   const own = id.split(".")[0].trim();
-  const reads = new Set([own, ...(own === "azure" || own === "openai" ? ["openai"] : [])]);
+  const reads = new Set([own]);
+  if (own === "azure" || own === "openai") reads.add("openai");
+  if (id.startsWith("google.vertex.")) {
+    if (spec >= 3) reads.add("vertex");
+    if (spec >= 4) reads.add("googleVertex");
+  }
+  if (own === "amazon-bedrock") {
+    reads.add("bedrock");
+    if (spec >= 4) reads.add("amazonBedrock");
+  }
+  return reads;
+}
+/** Whether the value at `path` of the call's provider options (from the provider's key) is a field the call's own
+ *  adapter takes only as a string (adapterReads). False when the call's model is not known. */
+const adapterStrings = (model: unknown) => {
+  const m = model as { provider?: unknown; specificationVersion?: unknown } | null | undefined;
+  const id = m?.provider;
+  if (typeof id !== "string") return undefined;
+  const spec = Number(String(m?.specificationVersion ?? "").replace(/^v/, "")) || 0;
+  const reads = adapterReads(id, spec);
   return (path: readonly string[]) =>
     reads.has(path[0]) &&
     (ADAPTER_STRINGS.get(path[0]) ?? []).some(
@@ -239,6 +267,19 @@ export function piiMiddleware<V extends string = "v3">(options: PiiMiddlewareOpt
   const middleware: PiiMiddleware<V> = {
     specificationVersion: (options.specificationVersion ?? "v3") as V,
     async transformParams<P>({ params, model }: { params: P; model?: unknown }): Promise<P> {
+      // (one call for what the middleware keeps of the detector: the texts of the last call and 256 others, since 1.7.3)
+      const done = masker.begin();
+      try {
+        return await transform(params, model);
+      } finally {
+        done();
+      }
+    },
+  };
+  keptTexts.set(middleware, () => keptTexts.get(masker)?.() ?? 0);
+
+  async function transform<P>(params: P, model: unknown): Promise<P> {
+    {
       const given = (params as { prompt?: unknown } | null)?.prompt;
       if (!Array.isArray(given)) return params;
       // With a vault, each message is built once into the plain JSON tree its provider writes (release gate 4 of 1.7.1):
@@ -274,8 +315,8 @@ export function piiMiddleware<V extends string = "v3">(options: PiiMiddlewareOpt
         issued.set(out as object, { generation: vault.generation, values: vault.bindings(call.tags), json });
       }
       return out;
-    },
-  };
+    }
+  }
 
   if (vault) {
     const scope = (params: unknown): Call =>

@@ -10,6 +10,7 @@
 - 在 WebAssembly 中執行：使用 SDK 自有的內建引擎（預設，約 13 KB）或 onnxruntime-web
 - 任何用途皆可免費使用，包括商業用途
 - Python、iOS、Android 與 Flutter 使用相同的模型（[安裝](#安裝)）
+- 整合：Vercel AI SDK、LangChain 與 LangChain.js、LiteLLM 代理、Presidio、Langfuse（[常見問題](#常見問題)）
 
 ```bash
 npm install @newmean-ai/pii
@@ -31,8 +32,8 @@ const { text, spans } = await redactor.redact("My email is kim@example.com");
 |---|---|---|
 | 瀏覽器、Node.js | [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii) | `npm install @newmean-ai/pii` |
 | Python 3.9+ | [`newmean-pii`](https://pypi.org/project/newmean-pii/) | `pip install newmean-pii` |
-| iOS 15+、macOS 12+ | `NewmeanPII`（Swift Package Manager） | 加入 `https://github.com/newmean-ai/pii`，版本從 `1.7.2` 起 |
-| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.2")` |
+| iOS 15+、macOS 12+ | `NewmeanPII`（Swift Package Manager） | 加入 `https://github.com/newmean-ai/pii`，版本從 `1.7.3` 起 |
+| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.3")` |
 | Flutter、Dart | [`newmean_pii`](https://pub.dev/packages/newmean_pii) | `flutter pub add newmean_pii` |
 | Rust | [`newmean-pii`](https://crates.io/crates/newmean-pii) | `cargo add newmean-pii` |
 
@@ -88,6 +89,64 @@ create_redactor().redact_table(open("survey.csv", encoding="utf-8").read(), cont
 儲存格都需要額外呼叫模型一次（耗時約為表格模式的兩倍）。每個套件都具備表格模式（Swift、Kotlin 與 Dart：`detectTable`、
 `redactTable`；C：`pii_detect_table`）。
 
+## 常見問題
+
+### 如何在提示送往 OpenAI 或 Anthropic 之前遮蔽個資？
+
+加上中介層：JavaScript 用 Vercel AI SDK 中介層或 LangChain.js 代理中介層，Python 用 LangChain `PIIMiddleware` 的偵測器。
+中介層在應用程式內，遮蔽偵測器在所設定角色之訊息中找到的內容。LiteLLM 代理的防護機制（guardrail）則在文字抵達代理之後於代理中
+遮蔽，適用於其後的所有應用程式。也可以對任何文字直接呼叫 `redact`。
+
+```ts
+import { generateText, wrapLanguageModel } from "ai";
+import { openai } from "@ai-sdk/openai";
+import { piiMiddleware } from "@newmean-ai/pii/ai-sdk";
+
+const model = wrapLanguageModel({ model: openai("gpt-6.1"), middleware: piiMiddleware() });
+await generateText({ model, prompt: "Call Kim Minsu on 010-1234-5678" });
+// 供應商收到的是 "Call [PERSON] on [PHONE]"
+```
+
+指南：[Vercel AI SDK](js/README.md#vercel-ai-sdk) · [LangChain.js](js/README.md#langchainjs) ·
+[Python：LangChain、LiteLLM、Presidio、Langfuse](python/README.md#integrations)
+
+### 模型的回答能還原原值嗎？
+
+可以，搭配 vault 即可（1.7.2 起，六個套件皆支援）。在同一個 vault 內，一個值會沿用 `[PERSON_1]` 這類編號佔位符，
+對照表保存在應用程式內的 vault。Vercel AI SDK、LangChain 與 LangChain.js 中介層會還原本次呼叫的佔位符（以模型寫下的原樣為
+限），範圍是回答文字以及您指定之工具的 JSON 參數中的字串值；其他工具收到的是佔位符，透過 LangChain.js 回呼串流的 token
+也會顯示佔位符。[運作方式與限制](js/README.md#putting-the-values-back-vault)。
+
+### 文字會離開瀏覽器或裝置嗎？
+
+偵測在您自己的行程中執行：網頁與 Node.js 透過 WebAssembly，Python、iOS、Android、Flutter 與 Rust 透過小型 C 引擎。之後
+應用程式送出的是遮蔽後的文字，其中包含模型漏掉的內容。模型與分詞器檔案可從 Hugging Face 下載並快取，或隨應用程式附帶；
+引擎是套件的一部分，在首次使用時載入。npm 套件在 `verify` 開啟（預設）且有 Web Crypto 時核對檔案的 SHA-256。示範頁面會
+送出使用量測資料，從不送出文字：[在瀏覽器中試用](https://pii.newmean.ai)。
+
+### 和 Presidio 有何不同？
+
+[Presidio](https://presidio.dataprivacystack.org/) 是結合多種辨識器（命名實體辨識、正規表示式、規則與檢查碼）的 Python
+框架，以 Python 套件或 Docker 服務安裝。newmean-pii 讓您從四種模型大小（2.6 至 15.5 MB）中選一種使用，模式比對層可選用，
+除了伺服器，也能在網頁與行動應用程式內執行。兩者也能搭配使用：`newmean_pii.presidio` 會把模型加入 Presidio 作為辨識器，每種語言一個
+（[指南](python/README.md#integrations)）。我們的結果表中沒有 Presidio。
+
+### 準確度如何？
+
+在四個外部資料集上（我們的模型都沒有用這些資料集訓練），newmean-pii-medium（預設）僅用模型時，未遮蔽的個資字元比例為 11.5%（KDPII，
+韓文）、6.3%（OpenPII，30 種語言）、7.7%（Nemotron-PII，英文）與 21.5%（Gretel finance）。各大小、標籤與語言的結果：
+[結果](#結果)與 [pii.newmean.ai/results](https://pii.newmean.ai/results/)。沒有任何偵測器能找出全部：請用它減少送出的內容，
+而不是當作匿名化的保證。
+
+### 能找出哪些資訊？支援哪些語言？
+
+`PERSON`、`EMAIL`、`PHONE`、`ADDRESS`、`ID_NUMBER`、`FINANCIAL`、`ORG`、`USERNAME`、`URL`、`DATE_OF_BIRTH`、`SECRET`，
+以及用於間接識別資訊的 `PERSON_L2`、`URL_L2`，支援 54 種語言。可讀取聊天、表單、電子郵件、日誌、JSON 與表格（CSV、TSV）。
+
+### 可以用在商業產品嗎？
+
+可以。SDK 程式碼與模型權重採用 Apache-2.0 授權（[授權](#授權)）。
+
 ## 連結
 
 - Hugging Face 上的模型：[newmean-pii-nano](https://huggingface.co/newmean-ai/pii-nano) ·
@@ -103,6 +162,9 @@ create_redactor().redact_table(open("survey.csv", encoding="utf-8").read(), cont
 發現遺漏？請用格式相同的虛構文字[回報](https://github.com/newmean-ai/pii/issues/new?template=missed-pii.yml)（議題是公開的）。
 
 各尺寸按標籤、文字格式與語言的遺漏率（SDK 預設設定，公開測試）：[docs/results](docs/results/models-v1.1-public-test.md)。
+各尺寸按語言與標籤的遺漏率與過度遮蔽率（公開測試集與四個外部資料集，僅用模型）：
+[docs/results](docs/results/models-v1.1-by-language-label.md)，可排序的表格見
+[pii.newmean.ai/results](https://pii.newmean.ai/results/)。
 
 僅使用模型時，在 newmean-pii-dataset（公開測試集）與四個外部資料集上，未被遮蔽的個資字元比例（漏偵測率 %，越低越好）；
 我們的所有模型皆未使用這四個外部資料集訓練。包含過度遮蔽、參數量與速度的完整表格：[技術報告，第 6 節](docs/report/REPORT.md)；
@@ -237,7 +299,7 @@ vault 時，npm 與 Python 的中介層（Vercel AI SDK、LangChain、LangChain.
 在 `"tool"` 為角色時也會遮蔽 JSON 與 content 形式的工具結果（1.6 保持原樣）；Python 新增用於檢索文件的 `mask_documents`；
 新增含 CRM 工具的代理範例（`js/examples`、`python/examples`）與 PDF 文字範例。*結果：*各尺寸按標籤、格式與語言的遺漏率
 （[docs/results](docs/results/models-v1.1-public-test.md)），以及[回報遺漏](https://github.com/newmean-ai/pii/issues/new?template=missed-pii.yml)的表單。
-以上來自 LinkedIn 貼文留言的請求；vault 在發佈前經外部模型多次審查。
+以上來自 [issue #2](https://github.com/newmean-ai/pii/issues/2) 與 LinkedIn 貼文留言的請求；vault 在發佈前經外部模型多次審查。
 
 1.7.2 的變更。SDK 1.7.2 沿用相同的 v1.1 模型，是第一個包含 vault 的發佈版本：1.7.0 與 1.7.1 已準備但未發佈，因此上述 1.7
 的變更隨 1.7.2 推出。Python 套件的
@@ -255,14 +317,17 @@ Langfuse 遮蔽函式（`pii_mask`）現在也會遮蔽 dict 的鍵、set 項目
 也會在 Python repr 跳脫、ISO 時間戳記、帶正負號的數字與分成兩行的值中找到它；在工具說明與結構描述、回應格式、供應商選項與
 訊息的 `name` 中隱藏已知值；還原代理的結構化回應；無法遮蔽的呼叫會失敗而不送出。搭配 vault 時，npm 中介軟體與 Python 一樣只接受 tag 模式，其他遮蔽設定會拋出錯誤。LangChain 整合現在需要
 Python 的 langchain 1.4.0 以上，以及 LangChain.js 的 langchain 1.5.1 以上與 `@langchain/core` 1.2.1 以上（1.6 接受 1.0 以上）；
-原因見各套件的 README。這些下限，以及上述追蹤中保留或讀取的 id 與鍵，改變了 1.6.1 的承諾；維護者已核准。含數千個已知值的大型資料每次呼叫需要數秒（2,000 個已知值與 181 KB 的 JSON 列，npm 與 Python 皆約
-2 秒）；更快的搜尋預計在 1.7.3。詳見
+原因見各套件的 README。這些下限，以及上述追蹤中保留或讀取的 id 與鍵，改變了 1.6.1 的承諾；維護者已核准。在 1.7.2，含數千個已知值的大型資料每次呼叫需要數秒（2,000 個已知值與 181 KB 的 JSON 列，npm 與 Python
+皆約 2 秒）。自 1.7.3 起，呼叫前已在 vault 放入 2,000 個已知值時，送出 1 MiB 文字或資料的每次呼叫在 npm 最多 0.73 秒、
+在 Python 最多 1.70 秒（僅 vault 的工作，不含模型；Apple M5 Pro）。詳見
 [js/README.md](js/README.md#putting-the-values-back-vault)、[python/README.md](python/README.md#integrations)。
 
 x86-64（[issue #3](https://github.com/newmean-ai/pii/issues/3)）。Python、Swift、Android、Flutter 與 Rust 套件的原生核心新增
 x86-64 的 8 寬 AVX2 矩陣核心：CPU 具備 AVX2 時，每個行程選擇一次（`avx2`，否則 `sse`）。其 logits 與 SSE 核心逐位元相同，
 因此所有片段都不變；`NEWMEAN_PII_KERNEL=avx2+fma` 可選用融合乘加（logits 與 arm64 預設相同）。以 MSVC 建置的版本
-（Windows wheel）維持純量核心。AMD EPYC 9V74 單執行緒下，一則短文 nano 約 13 ms、medium 約 19 ms（`sse` 為 23 ms 與 35 ms）。
+（Windows wheel）維持純量核心。以 1.7.2 的 wheel 在 Intel Core i7-8700B 單執行緒下（具 AVX2 與 FMA，無 AVX-512；GitHub
+Actions `macos-15-intel` 執行器，2026-11-26），一則 2,978 字元（1,264 個 token）的文字，nano 在 `sse` 需 1.14 秒、`avx2`
+0.54 秒、`avx2+fma` 0.34 秒，medium 分別為 1.65、0.83 與 0.54 秒。
 Python README 現在說明每個 `info()["build"]` 值的意義，以及如何為具備 AVX2 與 FMA3 的 x86-64 CPU 從原始碼建置並啟用融合乘加
 （`CFLAGS="-march=x86-64-v3 -DPII_FMA"`）（[python/README.md](python/README.md#api)）。
 
@@ -272,6 +337,23 @@ Python 的模型下載。模型檔案無法寫入快取時，`fetch_model()` 與
 即使快取無法寫入，仍與以前一樣把驗證過的位元組保留在記憶體中。來自 @kyleoliver-gnomai 的
 [pull request #4](https://github.com/newmean-ai/pii/pull/4)（[python/README.md](python/README.md#offline-use)）。Python 測試中的
 `test_info` 現在以平台的路徑分隔符比較模型的本機路徑；先前在貢獻者的 Windows 執行中失敗。
+
+1.7.3 的變更。SDK 1.7.3 沿用相同的 v1.1 模型，區段也相同。npm 與 Python 中介軟體在一則文字中一次搜尋 vault 的所有已知值
+（Python 在其 C 擴充中進行）。相同的 vault、設定與輸入下，回傳、送出與還原的內容與 1.7.2 逐位元組相同，只有時間改變（數據見
+上文）。唯一的例外：1.7.2 無法走訪（npm 約 3,000 層、Python 約 1,500 層）而拒絕送出的更深巢狀 JSON 資料，現在會遮蔽後送出。
+中介軟體會保留上一次呼叫的文字與最多 256 則其他文字的偵測結果，因此在長對話中新增一則文字的呼叫只會執行一次偵測器。Google
+`labels` 與 Bedrock `requestMetadata` 依這些供應商的要求接受不含括號的佔位符（`person_1`），`googleVertex` 與 `amazonBedrock`
+也會被視為其所屬的供應商。回應格式的名稱與結構描述範例的鍵如同工具名稱保持原樣，README 現已註明；Python 不再隱藏
+langchain-openai 作為該名稱送出的標題（先前 OpenAI 會拒絕該請求）。**修正：1.7.2 可能送出的已知值。** 1.7.2 在兩處送出了
+vault 持有的值，儘管 README 說明該值會被隱藏或呼叫會失敗：(1) langchain-google-genai 與 langchain-aws 在中介軟體讀取的欄位之外
+放入請求的聊天模型自身請求欄位（Python：ChatGoogleGenerativeAI `labels`、`safety_settings`、`stop`、`response_mime_type`、
+`response_modalities`；ChatBedrockConverse `request_metadata`、`additional_model_request_fields`、
+`additional_model_response_field_paths`、`system`、`stop_sequences`；LangChain.js：ChatGoogleGenerativeAI
+`safetySettings`）；(2) 在 npm 與 Python 中，工具結構描述與回應格式裡遮罩程式不認得的 JSON Schema 關鍵字（`x-note`、應用程式
+自己的 `note`）的字串。1.7.3 會隱藏這些值，或在無法將該欄位追蹤到請求中時讓呼叫失敗。這兩處都是我們在此版本發佈前於自己的測試中
+發現的。若您的應用程式會在這些欄位放入個人資訊，請升級。四個原生套件只變更版本。自 1.7.3 起，公開提交會以
+`Co-authored-by` 行標註貢獻者的提交（應 [pull request #1](https://github.com/newmean-ai/pii/pull/1) 的請求）；1.7.2 的兩位貢獻者
+@Mramaran 與 @kyleoliver-gnomai 已在上文與 1.7.2 發佈說明中致謝。
 
 ## 儲存庫結構
 
@@ -290,6 +372,10 @@ Python 的模型下載。模型檔案無法寫入快取時，`fetch_model()` 與
 | [`tools/data-request/`](tools/data-request) | 如何申請訓練資料（研究用途免費，商業用途請洽詢） |
 | [`training/`](training) | 訓練、匯出與評估程式碼（不包含資料產生器） |
 | [`release/`](release) | newmean-pii-dataset（公開測試集）的資料集說明卡 |
+
+## 本專案的維護方式
+
+自 1.7.0 起，本儲存庫 90% 以上的工作由 AI 代理完成：程式碼、測試、文件，以及 issue 與 pull request 的回覆。維護者決定要做什麼、核准每個版本的範圍，並負責發布。AI 代理在 issue 或 pull request 上撰寫的回覆，會在第一行註明這一點。
 
 ## 授權
 

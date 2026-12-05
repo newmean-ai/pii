@@ -3,7 +3,9 @@
 # @newmean-ai/pii
 
 텍스트 속 개인정보를 **브라우저 안에서** 찾아 가립니다. 텍스트가 어디로 보내지기 전에 처리합니다. 54개 언어를 다루는 작은 토큰 분류
-모델을 WebAssembly로 실행합니다.
+모델을 WebAssembly로 브라우저와 Node.js에서 실행합니다. OpenAI, Anthropic 등 LLM에 프롬프트가 가기 전에 가리려면 모델을
+[Vercel AI SDK](#vercel-ai-sdk)나 [LangChain.js](#langchainjs) 미들웨어로 감싸세요. [vault](#값-되돌리기-vault)를 쓰면
+미들웨어가 이번 호출의 자리표시자를, 모델이 쓴 그대로일 때, 답변에서 원래 값으로 되돌립니다.
 
 ```bash
 npm install @newmean-ai/pii
@@ -177,7 +179,7 @@ piiMiddleware({
 ```
 
 호출의 프롬프트만 바꾸므로(vault를 주면 호출의 일부 필드도: [아래](#메시지-밖의-필드)) `generateText`, `streamText`,
-에이전트에서 똑같이 동작하고, 최근 글 256개를 기억해 대화에서
+에이전트에서 똑같이 동작하고, 마지막 호출의 글과 그 밖의 글 최대 256개에 대한 검출기의 결과를 기억해 대화에서
 바뀌지 않은 앞부분은 한 번만 가립니다. 가린 값은 vault를 줄 때만 응답에서 되돌리며([아래](#값-되돌리기-vault)), 어떤 모델도 전부 찾지는 못합니다. 제공자가
 보는 개인정보를 줄일 뿐, 하나도 새지 않는다고 보장하지는 않습니다.
 
@@ -346,14 +348,18 @@ text()`)로 주면 그것도 담습니다. `additional_kwargs`도 데이터이�
 종류의 메시지(`ChatMessage`, `FunctionMessage`)도 밖에서 온 글처럼 가립니다. HumanMessage나 ChatMessage의 `name`에 든 아는 값은
 괄호 없는 자리표시(`PERSON_1`, 공급자가 그 자리에 받는 꼴)로 보내며 되돌리지 않습니다. 공급자는 그 자리에 글자, 숫자, `_`,
 `-`만 받으므로, 두 단어 이상인 아는 값은 이어 쓴 꼴로도 찾습니다(`Kim Minsu`에 대해 `Kim_Minsu`, `kim-minsu`, `KimMinsu`).
-한 단어인 값은 쓰인 그대로 찾습니다. 메시지나 part의 `providerOptions`에 든 OpenAI 호환 `name`도 같게 씁니다. 에이전트의
+한 단어인 값은 쓰인 그대로 찾습니다. 메시지나 part의 `providerOptions`에 든 OpenAI 호환 `name`도 같게 씁니다. AI SDK
+제공자 옵션과 LangChain.js `modelSettings`(`labels`, `requestMetadata`, `request_metadata`)의 Google `labels`(`google`,
+`vertex`, `googleVertex`. 소문자로 `person_1`)와 Bedrock `requestMetadata`(`bedrock`, `amazonBedrock`)도 키까지 그렇게
+씁니다. 그 공급자들은 그 자리에 그런 글자만 받습니다. 그 자리의 vault가 가진 숫자는 호출의 어댑터가 읽을 때 호출을
+실패시킵니다. 에이전트의
 `structuredResponse`에는 이번 호출의 값을 되돌립니다. 1.7.2부터 AI SDK 미들웨어는 `"tool"` 역할일 때 JSON 도구 결과 안의
 글자와 content 도구 결과의 글 항목도 가립니다(1.6은 그대로 두었음).
 
 ### 메시지 밖의 필드
 
 vault를 주면 호출의 다음 필드에서도 vault가 아는 값을 모델 없이 숨깁니다. 도구 설명, 스키마의 설명·제목·예시,
-`inputExamples`, 공급자 도구 인자, 응답 형식, `providerOptions`(호출, 도구, 메시지, part의 것), LangChain.js의
+`inputExamples`, 공급자 도구 인자, 응답 형식의 설명과 스키마, `providerOptions`(호출, 도구, 메시지, part의 것), LangChain.js의
 `modelSettings`. 이 옵션은 데이터입니다. 그 안의 모든 문자열과 키(`openai.user`, `promptCacheKey`, 저장된 프롬프트의
 `variables`, `metadata`)와 아는 값인 숫자를 숨깁니다. 예외는 정확한 경로이며, 각각 한 공급자가 식별자, 자격 증명, 숫자
 설정, JSON 스키마를 정한 자리입니다(1.7.2부터, 출시 관문 8: 이름은 그 경로에서만 지킵니다). 그 경로의 값은 쓰인 그대로
@@ -365,11 +371,12 @@ vault를 주면 호출의 다음 필드에서도 vault가 아는 값을 모델 �
   `conversation.id`), `promptCacheOptions.comparisonResponseId`, `prompt.id`, `prompt.version`, `logitBias.*`,
   `allowedTools.toolNames.*`. `anthropic`의 `container`(또는 `container.id`와 `container.skills.*.type`, `.skillId`,
   `.version`), `mcpServers.*.type`, `.name`, `.url`, `.authorizationToken`, `.toolConfiguration.allowedTools.*`,
-  `fallbacks.*.model`. `google`과 `vertex`의 `cachedContent`. `gateway`의 `order.*`, `only.*`, `models.*`, `byok`(아래
+  `fallbacks.*.model`. `google`, `vertex`, `googleVertex`의 `cachedContent`. `gateway`의 `order.*`, `only.*`, `models.*`, `byok`(아래
   전부). `openrouter`의 `provider`(아래 전부), `models.*`.
 - AI SDK 메시지와 part의 `providerOptions`: `openai`와 `azure`의 `itemId`, `reasoningEncryptedContent`,
   `additionalTools.*.type`, `.name`. `anthropic`의 `signature`, `redactedData`, `toolChanges.*.type`, `.toolName`,
-  `.tool.type`, `.tool.id`, `.tool.name`. `bedrock`의 `signature`, `redactedData`. `google`과 `vertex`의
+  `.tool.type`, `.tool.id`, `.tool.name`. `bedrock`과 `amazonBedrock`의 `signature`, `redactedData`. `google`,
+  `vertex`, `googleVertex`의
   `thoughtSignature`.
 - AI SDK 공급자 도구의 `args`, 날짜를 뺀 도구 id로(`anthropic.web_search_20250305`는 `anthropic.web_search`):
   `openai.mcp`의 `serverLabel`, `serverUrl`, `connectorId`, `authorization`, `headers.*`, `allowedTools.*`,
@@ -389,31 +396,38 @@ vault를 주면 호출의 다음 필드에서도 vault가 아는 값을 모델 �
   `function_call`(아래 전부), 내장 도구의 `tools.*.server_label`, `.server_url`, `.connector_id`, `.authorization`,
   `.headers.*`, `.allowed_tools`(아래 전부), `.require_approval`(아래 전부), `.vector_store_ids.*`, `.container`,
   `.container.file_ids.*`, `.filters.allowed_domains.*`, `.filters.blocked_domains.*`, `.allowed_domains.*`,
-  `.blocked_domains.*`, 그리고 `logit_bias.*`, `logitBias.*`, `headers.*`.
+  `.blocked_domains.*`, 그리고 `logit_bias.*`, `logitBias.*`, `headers.*`. 메시지 같은 설정에서는 `system.*.type`,
+  `system.*.cache_control.type`, 그리고 `input`과 `instructions`의 `*.type`, `*.content.*.type`, `*.summary.*.type`,
+  `*.encrypted_content`.
 - 숫자 그대로 두는 숫자: `maxTokens`, `max_tokens`, `maxOutputTokens`, `max_output_tokens`, `maxCompletionTokens`,
   `max_completion_tokens`, `max_tokens_to_sample`, `temperature`, `topP`, `top_p`, `topK`, `top_k`, `minP`, `min_p`,
   `seed`, `frequencyPenalty`, `frequency_penalty`, `presencePenalty`, `presence_penalty`, `repetitionPenalty`,
   `repetition_penalty`, `n`, `candidateCount`, `candidate_count`, `logprobs`, `topLogprobs`, `top_logprobs`,
   `budgetTokens`, `budget_tokens`, `thinkingBudget`, `thinking_budget`, `maxToolCalls`, `max_tool_calls`, `maxRetries`,
   `max_retries`, `timeout`, `dimensions`, `numCtx`, `num_ctx`, `numPredict`, `num_predict`가 미들웨어가 아는 공급자 바로
-  아래(AI SDK: `openai`, `azure`, `anthropic`, `google`, `vertex`, `bedrock`, `mistral`, `groq`, `xai`, `deepseek`,
-  `cohere`, `perplexity`, `fireworks`, `togetherai`, `cerebras`, `deepinfra`, `gateway`, `openrouter`,
-  `openaiCompatible`, `ollama`, `huggingface`, `baseten`, `vercel`, `alibaba`, `moonshotai`), `modelSettings`의 맨 위와
-  그 `generationConfig`·`generation_config` 아래에 있을 때. 그리고 `anthropic.thinking.budgetTokens`,
-  `anthropic.taskBudget.total`, `.remaining`, `anthropic.fallbacks.*.max_tokens`, `google`과 `vertex`의
-  `thinkingConfig.thinkingBudget`, `bedrock.reasoningConfig.budgetTokens`, 설정의 `thinking.budget_tokens`,
-  `thinking.budgetTokens`, `thinkingConfig.thinkingBudget`, `thinking_config.thinking_budget`, 도구의
+  아래(AI SDK: `openai`, `azure`, `anthropic`, `google`, `vertex`, `googleVertex`, `bedrock`, `amazonBedrock`,
+  `mistral`, `groq`, `xai`, `deepseek`, `cohere`, `perplexity`, `fireworks`, `togetherai`, `cerebras`, `deepinfra`,
+  `gateway`, `openrouter`, `openaiCompatible`, `ollama`, `huggingface`, `baseten`, `vercel`, `alibaba`, `moonshotai`),
+  `modelSettings`의 맨 위와 그 `generationConfig`·`generation_config`·`inferenceConfig`·`inference_config`·
+  `additionalModelRequestFields`·`additional_model_request_fields`·`options` 아래에 있을 때. 그리고
+  `anthropic.thinking.budgetTokens`, `anthropic.taskBudget.total`, `.remaining`, `anthropic.fallbacks.*.max_tokens`,
+  `google`, `vertex`, `googleVertex`의 `thinkingConfig.thinkingBudget`, `bedrock`과 `amazonBedrock`의
+  `reasoningConfig.budgetTokens`, 설정의 `thinking.budget_tokens`, `thinking.budgetTokens`,
+  `thinkingConfig.thinkingBudget`, `thinking_config.thinking_budget`, `generationConfig.thinkingConfig.thinkingBudget`,
+  `generation_config.thinking_config.thinking_budget`, `additionalModelRequestFields.thinking.budget_tokens`,
+  `additional_model_request_fields.thinking.budget_tokens`, 도구의
   `openai.file_search` `maxNumResults`, `ranking.scoreThreshold`, `openai.image_generation` `outputCompression`,
   `partialImages`, `anthropic.web_search`와 `anthropic.web_fetch`의 `maxUses`, `anthropic.web_fetch`의
   `maxContentTokens`, `anthropic.computer`의 `displayWidthPx`, `displayHeightPx`, `displayNumber`. 그 경로의 문자열은
   여전히 읽습니다.
-- JSON 스키마는 위의 스키마처럼 읽습니다(속성 이름과 리터럴 제약은 쓰인 그대로. Zod나 Standard Schema 객체는 프레임워크가
+- JSON 스키마는 위의 스키마처럼 읽습니다(속성 이름, 타입, 리터럴 제약은 쓰인 그대로, JSON Schema에 없는 키워드는 데이터로 숨김.
+  Zod나 Standard Schema 객체는 프레임워크가
   쓰므로 그대로 둠): 설정의 `response_format.json_schema.schema`, `text.format.schema`, `tools.*.parameters`,
   `tools.*.input_schema`, `tools.*.function.parameters`, `functions.*.parameters`, `responseSchema`, `response_schema`,
   `responseJsonSchema`, `response_json_schema`, `output_format.schema`, `outputFormat.schema`,
   `output_config.format.schema`, `outputConfig.format.schema`, `generationConfig.responseSchema`,
   `generationConfig.responseJsonSchema`, `generation_config.response_schema`, `generation_config.response_json_schema`.
-  메시지의 `openai.additionalTools.*.parameters`와 `anthropic.toolChanges.*.tool.inputSchema`. `openai.tool_search`의
+  메시지의 `openai`·`azure` `additionalTools.*.parameters`와 `anthropic.toolChanges.*.tool.inputSchema`. `openai.tool_search`의
   `parameters`.
 
 호출 자신의 AI SDK 어댑터가 문자열만
@@ -423,7 +437,11 @@ vault를 주면 호출의 다음 필드에서도 vault가 아는 값을 모델 �
 그런 숫자를 자리표시로 보냅니다. `modelSettings`에 든 LangChain
 자신의 호출 옵션(`signal`, `callbacks`, `configurable` 등)은 보내지 않으므로 그대로 둡니다. 도구 이름(AI SDK의
 `tools[].name`과 `toolChoice`), 스키마 속성 이름, `enum`·`const`·`default`·`pattern`, 호출의 헤더, `providerMetadata`는
-쓰인 그대로 둡니다. 이 필드에서 새 값을 찾지는 않으니
+쓰인 그대로 둡니다. AI SDK 응답 형식의 `name`(`schemaName`. OpenAI의 `response_format.json_schema.name`과
+`text.format.name`)과, 스키마의 `examples`와 `inputExamples` 안 객체의 키도 그대로 둡니다(그 안의 문자열과 숫자는
+숨깁니다). 도구 이름·속성 이름처럼 공급자가 요구하는 식별자이고, 예시의 키는 그 스키마의 속성 이름입니다. 스키마의 타입,
+`format`, `required`, 수치 제한, 참조(`$ref`, `$id`, `$schema`)도 그렇습니다. 1.7.3부터 JSON Schema에 없는 키워드(`x-note`,
+애플리케이션 자신의 `note`)는 데이터라서 그 문자열, 아는 숫자, 키를 숨깁니다. 이 필드에서 새 값을 찾지는 않으니
 개인정보를 넣지 마세요. 호출의 메시지에 자리표시가 있으면 JSON 답변의 스키마는 `format`과 `pattern` 없이 공급자에게
 갑니다(날짜나 이메일 필드는 `[DATE_OF_BIRTH_1]`을 담을 수 없음). 답변은 값을 되돌린 뒤 원래 스키마로 검사합니다.
 LangChain.js에서 설명이나 스키마에 아는 값이 든 도구는 값을 숨긴 함수 정의로 모델에 가고, 에이전트는 자기 도구를 그대로
@@ -509,7 +527,7 @@ LangChain 사본(이 패키지의 ES 모듈 빌드 옆의 CommonJS 빌드)이 �
 - **미들웨어 하나에 vault 하나.** 한 번 만들어 여러 대화에 쓰는 감싼 모델이나 LangChain.js 에이전트는 vault를 함께 씁니다.
   미들웨어는 대화마다 만드세요. vault는 LangGraph 체크포인터에 들지 않습니다. `vault.toJSON()`을 대화 옆에 직접 저장하세요.
 - vault에는 크기 제한이 없습니다. 미들웨어는 가장 최근에 쓴 답변과 도구 호출 4,096개의 기록(그보다 오래된 것은 느슨하게 찾아
-  더 가릴 뿐 덜 가리지 않습니다)과 최근 글 256개에 대한 모델의 구간을 기억합니다.
+  더 가릴 뿐 덜 가리지 않습니다)과, 마지막 호출의 글과 그 밖의 글 최대 256개에 대한 검출기의 결과를 기억합니다.
 - 구간은 vault 세대와 `sensitivity`(`detect`가 불린 때의 값)마다 따로 두고, vault는 호출마다 다시 적용합니다. 그래서 나중에 배운
   값이 전에 가린 글도 덮습니다. 한 글에서 배운 값은 첫 호출부터 그 글의 어디에서든 가리고, 모델이 아는 값이나 더 큰 합친 구간
   안에서 찾은 것도 배웁니다. 모델이 찾은 값은 구간이 값 둘레에서 함께 잡은 것을 빼고
@@ -538,11 +556,15 @@ LangChain 사본(이 패키지의 ES 모듈 빌드 옆의 CommonJS 빌드)이 �
   에이전트가 공급자 전략의 Anthropic 스키마를 `output_format`에 쓰는데, 이 미들웨어는 거기서 `format`과 `pattern`을
   떼지 않습니다(값은 숨김). 1.2.3부터 1.5.0까지는 이 미들웨어가 있든 없든 에이전트의 상태를 JSON으로 쓰면 도구가 클래스
   인스턴스로 돌려준 것이 빠집니다.
-- **시간.** vault의 일은 글 길이 × 아는 값 수에 비례해 늡니다. 아는 값이 수천 개인 큰 데이터는 더 느립니다. 아는 값
-  2,000개로 JSON 행 2,000개(181 KB)에 호출마다 2.0~2.1초, 행 4,000개(362 KB)에 4.0~4.2초, 산문 1 MB에 4.7~4.8초, 겹친
-  인코딩(퍼센트·폼 인코딩, 유니코드 이스케이프, JSON 안의 JSON) 512 KB에 9.1~9.2초가 걸렸습니다(vault 일만, 모델 없음.
-  Apple M5 Pro와 Node 25에서 두 차례, 각각 세 번 부른 중앙값). 모든 모양에서 아는 값 2,000개와 1 MB를 호출당 1초 안에 하는
-  더 빠른 찾기는 1.7.3에서 합니다.
+- **시간.** 1.7.3부터 vault는 아는 값 전부를 글 하나에서 한 번에 찾습니다. 호출 전에 vault에 아는 값 2,000개를 넣어 두고
+  1 MiB를 보낸 호출은 여섯 모양 모두에서 길어야 0.73초였습니다. 여섯 모양은 산문, 로그 줄, JSON 글, JSON 데이터,
+  겹친 인코딩(퍼센트·폼 인코딩, 유니코드 이스케이프, JSON 안의 JSON), 아는 값이 키인 데이터입니다. 모양마다 가장 느린
+  중앙값: 산문 0.07초, 로그 줄 0.10초, JSON 글 0.18초, JSON 데이터 0.20초, 겹친
+  인코딩 0.71초, 키 0.13초. 값을 넣는 데도 시간이 듭니다. 새 vault, `tag` 호출 2,000번, 첫 호출을 함께
+  재면 길어야 0.81초였습니다(겹친 인코딩, 섞인 값). 섞인 아는 값 500개, 1,000개, 2,000개로 겹친 인코딩 1 MiB에
+  0.67초, 0.67초, 0.72초가 걸렸습니다(AI SDK 미들웨어, 세 번 부른 중앙값). vault 일만, 모델
+  없음: AI SDK 미들웨어와 LangChain.js 미들웨어에 각각 이름 2,000개와 섞인 값 2,000개(네 문자 체계의 이름, 이메일 주소,
+  전화번호, 신분증 번호, 우편 주소)로, Apple M5 Pro와 Node 25.9.0에서 호출마다 열 번(다섯 번씩 두 차례), 2026-12-05.
 
 ## 개발
 

@@ -141,6 +141,24 @@ def test_core_lists_handle():
     assert _core.lists_create([(b"\xff", -1)], []) == ("allow", 0, "bad_text")  # the core's strict UTF-8 check
     assert _core.lists_create([], [(b"x", -1)]) == ("block", 0, "bad_shape")
     assert _core.Lists().counts() == (0, 0)  # no handle: no lists
+    with pytest.raises(TypeError):
+        _core.lists_create([(bytearray(b"x"), -1)], [])  # bytes only, as before
+
+
+def test_core_source_has_no_size_dependent_formats():
+    """No "#" format in the C API calls of _core.c (1.7.3 standard, TR7): with Python 3.13 headers an abi3 extension
+    reads its length as a Py_ssize_t, and on 3.9 the interpreter writes an int there. Built with 3.13 and run on CPython
+    3.9.6, "y#" in lists_create failed 12 of these tests. Skipped where the source is not shipped (a wheel's tests)."""
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src" / "newmean_pii" / "_core.c"
+    if not src.is_file():
+        pytest.skip("the extension's source is not here")
+    calls = re.findall(r"(PyArg_Parse\w*|Py_BuildValue|PyObject_Call\w*|Py_VaBuildValue)\s*\(([^;]*)", src.read_text(encoding="utf-8"))
+    formats = [(name, s) for name, args in calls for s in re.findall(r'"([^"]*)"', args)]
+    assert formats, "no format strings found: the pattern no longer matches the source"
+    assert [f for f in formats if "#" in f[1]] == []
 
 
 def red(**kw):

@@ -1,7 +1,7 @@
 import bisect
 import inspect
 import math
-from typing import AbstractSet, Any, Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Callable, Iterable, List, Optional, Sequence, Set, Tuple
 
 from . import _core
 from ._lists import AllowEntry, BlockEntry, check_lists_id, make_lists
@@ -9,10 +9,12 @@ from ._models import DEFAULT_SIZE, DEFAULT_VARIANT, MODEL_VERSION, SIZES, VARIAN
 from ._regex import regex_spans
 from ._types import RedactResult, Span, Token
 from ._vault import (
+    _FIRST_PAST,
     Vault,
     VaultHit,
     apply_vault,
     apply_vault_ranges,
+    can_join_number,
     escaped_readings,
     joined_to_number,
     narrowed,
@@ -182,8 +184,16 @@ def _with_known_ranges(ranges: List[Any], view: Sequence[Any], hits: Iterable[An
     base: Optional[str] = view[2] if len(view) > 2 else None
     out: List[Any] = []
     i, n = 0, len(ranges)
+    first = True
     for h in hits:
         a, b = (h.start, h.end) if where is None else (where[h.start], where[h.end])
+        if first:
+            first = False
+            if _FIRST_PAST is not None:
+                # (the ranges before the first hit, found by the same scan in C and copied at once: the loop below
+                # takes the same ones, one by one)
+                i = _FIRST_PAST(ranges, a)
+                out = ranges[:i]
         while i < n and ranges[i][1] <= a:
             out.append(ranges[i])
             i += 1
@@ -271,7 +281,25 @@ def redact_readings(
     # (the text as the vault reads it, full-width ASCII as ASCII: "１ｅ＋４５２４" is "1e+4524", where 4524 is an exponent)
     plain = narrowed(text)
 
+    # (the answer of joined for a place and a value is kept for this call: it reads only the readings above, which do
+    # not change in it)
+    joined_kept: dict = {}
+
     def joined(a: int, b: int, value: str) -> bool:
+        # (a value no number can be joined to is answered at once and not kept: only the others are)
+        if not can_join_number(value):
+            return False
+        key = (a, b, value)
+        got = joined_kept.get(key)
+        if got is None:
+            got = joined_kept[key] = joined_now(a, b, value)
+        return got
+
+    def joined_now(a: int, b: int, value: str) -> bool:
+        # (a value that neither starts nor ends with a digit and is no signed number is joined in no reading: since
+        # 1.7.3, the readings are not looked at for it)
+        if not can_join_number(value):
+            return False
         if joined_to_number(plain, a, b, value) or any(holds(v, a, b, value) for v in wholes):
             return True
         k = bisect.bisect_right(starts, a) - 1
@@ -338,17 +366,23 @@ def redact_readings(
             # number's spelling)
             # (what is found in one reading is looked at in the others as well: "4524" behind the "+" of "1e+4524" stands
             # free in the form-field reading, where the "+" is a space, and is an exponent all the same)
+            # (a hit this round applied already, at the same place of the text with the same label and value, changes
+            # nothing when it comes again from another reading: some range covers its place since, ranges only grow,
+            # and one that is exactly its place holds a value at least as old. Since 1.7.3 it is not applied again)
+            applied: Set[Tuple[int, int, str, str]] = set()
             for r in [(text, None)] + views:
                 hits = vault.find(r[0], loose=loose, variants=True)
                 where = r[1]
+                place = (lambda i: i) if where is None else where.__getitem__
                 if len(r) > 3:
                     # (in a reading of a part of the text, what neither touches nor holds any of its escapes is found in
                     # the text as written, where what stands around it is known)
                     core = r[3]
                     hits = [h for h in hits if where[h.start] <= core[1] and where[h.end] >= core[0]]
+                hits = [h for h in hits if (place(h.start), place(h.end), h.label, h.value) not in applied]
                 if not loose:
-                    place = (lambda i: i) if where is None else where.__getitem__
                     hits = [h for h in hits if not joined(place(h.start), place(h.end), h.value)]
+                applied.update((place(h.start), place(h.end), h.label, h.value) for h in hits)
                 ranges = _with_known_ranges(ranges, r, hits, vault.age)
             size = len(vault)
             for _a, _b, label, value in ranges:

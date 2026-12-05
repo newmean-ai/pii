@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyRedaction, modelValues, redactReadings, redactWithVault, vaultUnchanged, withVaultSpans } from "../src/redactor";
 import { applyVault, createVault, escapedReadings, escapeTags, jsonEscapesView, jsonTokens, plainNumber, restoreAnswer, restoreJson, unchangedLength, vaultReach, type Vault } from "../src/vault";
 import type { Span } from "../src/types";
+import { assertDoubling } from "./doubling";
 
 const span = (text: string, value: string, label: string, from = 0): Span => {
   const start = text.indexOf(value, from);
@@ -595,20 +596,14 @@ describe("modelValues: what a model's span took from around the value (1.7.1 rev
 
   timingIt("takes time that grows with the length of a span (doubling test)", () => {
     // (one span with n brackets before a value and n sentence marks and opening brackets after it: each is cut once)
-    const best = (n: number) => {
+    // (the doubling helper since 1.7.3: warm-up at 4n, batches of at least 20 ms, the median of three samples, a second
+    // measurement before a rejection; best of three single calls of 2 to 7 ms gave 1.73/6.66/4.95 ms under load)
+    const make = (n: number) => {
       const text = "(".repeat(n) + "Kim Minsu" + ".,".repeat(n) + " (".repeat(n);
       const spans = [{ start: 0, end: text.length, label: "PERSON" }];
-      let min = Infinity;
-      for (let k = 0; k < 3; k++) {
-        const t0 = performance.now();
-        const got = modelValues(text, spans);
-        min = Math.min(min, performance.now() - t0);
-        expect(got.map((s) => text.slice(s.start, s.end))).toEqual(["Kim Minsu"]);
-      }
-      return min;
+      expect(modelValues(text, spans).map((s) => text.slice(s.start, s.end))).toEqual(["Kim Minsu"]);
+      return () => void modelValues(text, spans);
     };
-    best(4000);
-    const [a, b, d] = [best(8000), best(16000), best(32000)];
-    expect([b / a, d / b].every((r) => r <= 3), `ms ${a.toFixed(2)}/${b.toFixed(2)}/${d.toFixed(2)}`).toBe(true);
+    assertDoubling("modelValues, the length of a span", 8000, make);
   });
 });

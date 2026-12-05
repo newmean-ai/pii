@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>newmean-pii: mask PII in the browser before it reaches your LLM</title>
-<meta name="description" content="Open-source SDK that masks personal information (names, phone numbers, emails, addresses, IDs) in the browser or on the device before text reaches an LLM. 54 languages, 2.6–15.5 MB models; JavaScript, Python, iOS, Android, Flutter, Rust.">
+<meta name="description" content="Open-source SDK that masks PII in the browser or on the device before text reaches an LLM. 54 languages; JavaScript, Python, iOS, Android, Flutter, Rust.">
 <link rel="canonical" href="https://pii.newmean.ai/">
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "newmean-pii",
@@ -29,7 +29,7 @@
 <style>
   /* Layout: header, hero (tagline, privacy line, three facts), links, input card (samples, text, model size), result card
      (marked or masked text, legend), options, platforms (install command, guide), more (phone speed, accuracy, license),
-     star ask, footer. */
+     star ask, about (English text in the HTML, readable without JavaScript, for search engines and AI crawlers), footer. */
   :root {
     --bg: #f3f5f4; --panel: #ffffff; --fg: #1b2420; --muted: #5d6b65; --line: #d5dcd8;
     --accent: #1f7a5c; --accent-soft: #dcefe7; --accent-fg: #ffffff; --mask: #24302b; --mask-fg: #f3f5f4;
@@ -151,6 +151,12 @@
   .cmd button:hover { color: var(--accent); }
   .cmd button .ok, .cmd button.done .i:first-child { display: none; }
   .cmd button.done .ok { display: block; color: var(--accent); }
+  .about { display: grid; gap: 6px; padding: 2px 2px 0; color: var(--muted); font-size: 0.85rem; line-height: 1.6; }
+  .about h2 { margin: 0; font-size: 0.95rem; color: var(--fg); text-wrap: balance; }
+  .about h3 { margin: 6px 0 0; font-size: 0.88rem; color: var(--fg); text-wrap: balance; }
+  .about p { margin: 0; text-wrap: pretty; overflow-wrap: anywhere; }
+  .about code { font-family: var(--mono); font-size: 0.8rem; white-space: nowrap; }
+  .about a { color: inherit; }
   footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; color: var(--muted); font-size: 0.78rem; }
   footer a { color: inherit; }
   button:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -262,6 +268,50 @@
     <nav class="go"><a class="star" data-t="star-bottom" href="https://github.com/newmean-ai/pii"><svg class="i" style="fill:currentColor;stroke:none"><use href="#i-star"/></svg><span data-i18n="star"></span><span class="stars" hidden></span></a></nav>
   </section>
 
+
+  <section class="about" lang="en" aria-labelledby="about-h">
+    <h2 id="about-h">Mask PII in the browser or on the device before it reaches your LLM</h2>
+    <p>newmean-pii is an open-source SDK with small models that find and mask personal information in text: names, email
+    addresses, phone numbers, street addresses, ID numbers, card and account numbers, usernames, personal URLs, dates of
+    birth and secrets. Use it to mask PII before you send a prompt to OpenAI, Anthropic or any other LLM, or before text
+    goes into a log or a trace. It runs where your code runs: in the browser with WebAssembly, on-device in iOS and Android
+    apps, or on a server with Node.js or Python. Detection runs in your own process; what your app then sends on is the
+    masked text, with anything the model missed. Within one vault, a value keeps its numbered placeholder such as
+    [PERSON_1], and the middlewares restore this call's placeholders, as the model wrote them, in the answer and in the
+    string arguments of the tools you name. The models cover 54 languages in four sizes from 2.6 MB to 15.5 MB. There are
+    packages for JavaScript and TypeScript (<code>npm install @newmean-ai/pii</code>), Python 3.9+ (<code>pip install newmean-pii</code>), Swift for iOS and macOS, Kotlin for Android, Flutter and Dart
+    (<code>flutter pub add newmean_pii</code>) and Rust (<code>cargo add newmean-pii</code>), with integrations for
+    LangChain, the Vercel AI SDK, LiteLLM, Presidio and Langfuse. The SDK and the model weights are licensed under
+    Apache-2.0, free for any use including commercial use. Source code, guides and results are on
+    <a href="https://github.com/newmean-ai/pii">GitHub</a>; the packages are on
+    <a href="https://www.npmjs.com/package/@newmean-ai/pii">npm</a>, <a href="https://pypi.org/project/newmean-pii/">PyPI</a>,
+    <a href="https://pub.dev/packages/newmean_pii">pub.dev</a>, <a href="https://crates.io/crates/newmean-pii">crates.io</a>
+    and <a href="https://central.sonatype.com/artifact/ai.newmean/pii">Maven Central</a>; the models are on
+    <a href="https://huggingface.co/newmean-ai">Hugging Face</a>.</p>
+    <h3>How do I mask PII before a prompt reaches OpenAI or Anthropic?</h3>
+    <p>Add a middleware: the
+    <a href="https://github.com/newmean-ai/pii/blob/main/js/README.md#vercel-ai-sdk">Vercel AI SDK middleware</a> or the
+    LangChain.js agent middleware in JavaScript, or a detector for LangChain's <code>PIIMiddleware</code> in Python. In
+    your app, it masks what the model finds in the messages of the roles it is set to (the user's by default). The
+    guardrail of a LiteLLM proxy masks in the proxy, after the text has reached it, for every app behind it. With a
+    vault, the middlewares restore this call's placeholders, as the model wrote them, in the answer.</p>
+    <h3>Does the text leave the browser or the device?</h3>
+    <p>Detection runs in your own process. What your app then sends on is the masked text, with anything the model
+    missed. This demo sends usage measurements, never the text. Model and tokenizer files are downloaded once and
+    cached, or bundled with the app; each browser engine is a part of the package loaded on first use. In JavaScript the
+    files are checked against pinned SHA-256 values when <code>verify</code> is on (the default) and Web Crypto is
+    available; the Python package checks them on every load.</p>
+    <h3>How is it different from Presidio?</h3>
+    <p><a href="https://presidio.dataprivacystack.org/">Presidio</a> is a Python framework that combines
+    recognizers and installs as Python packages or Docker services. newmean-pii is one model in four sizes that runs
+    in a web page and in a mobile app as well as on a server. The two also work together: the Python package adds the
+    model to Presidio as a recognizer.</p>
+    <h3>How accurate is it?</h3>
+    <p>On four external datasets that none of the models was trained on, the default model (medium) leaves 6.3% (OpenPII,
+    30 languages) to 21.5% (Gretel finance) of the PII characters unmasked, model only.
+    <a href="https://pii.newmean.ai/results/">Misses and over-masking by language and label</a> are published. No detector
+    finds everything: use it to lower what is sent, not as a guarantee of anonymity.</p>
+  </section>
 
   <footer><a data-t="npm" href="https://www.npmjs.com/package/@newmean-ai/pii">npm</a><span>·</span><a href="LICENSE.txt">Apache-2.0</a><span>·</span><a href="NOTICE.txt">Licenses</a><span>·</span><a href="https://newmean.ai">newmean.ai</a></footer>
 </main>

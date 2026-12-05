@@ -66,9 +66,12 @@ ENVS = {
     # the timing tests, each file in a step of its own (job timing)
     "npm-timing": [
         "test/vault-growth.test.ts", "test/langchain-growth.test.ts", "test/review-docs-growth.test.ts",
+        "test/search-growth.test.ts",
         "test/ai-sdk.test.ts", "test/langchain.test.ts", "test/regex.test.ts", "test/vault.test.ts",
     ],
-    "python-timing": ["tests/test_vault_growth.py", "tests/test_review_docs_growth.py", "tests/test_langfuse.py"],
+    # (since 1.7.3 also the search's doubling file and the timing tests of test_vault.py and test_regex.py, -m timing)
+    "python-timing": ["tests/test_vault_growth.py", "tests/test_review_docs_growth.py", "tests/test_search_growth.py",
+                      "tests/test_langfuse.py", "tests/test_vault.py", "tests/test_regex.py"],
 }
 ALLOWED_SKIPS = {
     "tests/test_langfuse.py": [("message", "no model copy"), ("message", "timing test (PII_SKIP_TIMING=1)")],

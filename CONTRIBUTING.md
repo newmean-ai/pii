@@ -3,6 +3,12 @@
 Thank you for helping. newmean-pii is maintained by one person at [newmean.ai](https://newmean.ai), so the rules below
 keep things simple and predictable. [한국어](CONTRIBUTING.ko.md)
 
+## AI agents
+
+Since 1.7.0, AI agents do more than 90% of the work in this repository, so an answer or a review you get on an issue or
+pull request may be written by one. Such a reply says so in its first line. The maintainer decides what is accepted and
+what ships.
+
 ## Response and release schedule
 
 - Every issue and pull request gets a first answer **within one week**.

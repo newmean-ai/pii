@@ -449,7 +449,7 @@ final class NewmeanPii implements Finalizable {
 
 /// What a redactor runs ([NewmeanPii.info]).
 final class PiiRedactorInfo {
-  /// Version of this package and its native core ("1.7.2").
+  /// Version of this package and its native core ("1.7.3").
   final String packageVersion;
 
   /// Model release ("1.1.0"; Hugging Face tag v1.1.0).

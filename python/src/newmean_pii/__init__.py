@@ -35,7 +35,7 @@ from ._regex import REGEX_RULES, regex_spans
 from ._types import RedactResult, Span, Token
 from ._vault import Vault, VaultEntry, VaultHit, VaultRestorer, apply_vault, escape_tags, vault_tags
 
-__version__ = "1.7.2"
+__version__ = "1.7.3"
 
 __all__ = [
     "DEFAULT_SIZE",

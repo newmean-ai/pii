@@ -2346,6 +2346,119 @@ def test_auto_strategy_is_resolved_as_the_agent_resolves_it():
     assert schema["name"] == "Contact" and "Kim Minsu" not in json.dumps(bound) and "kim@example.com" not in json.dumps(bound)
 
 
+# 1.7.3 (the leaf planting's LP4-3): the top title of the response format's schema is its name. langchain-openai makes
+# response_format.json_schema.name (the Responses API's text.format.name) from that title, and OpenAI takes only
+# ^[a-zA-Z0-9_-]{1,64}$ there: a held title hidden as "[USERNAME_1]" made OpenAI refuse the request. It stays as the
+# name does, as npm keeps a response format's top title; its descriptions and the values of its examples are hidden,
+# and the keys of its examples (property names) stay. ----------------------------------------------------------------
+
+_TITLE = "kimminsu_77"
+
+
+def _titled_vault():
+    v = Vault()
+    v.tag("USERNAME", _TITLE)
+    v.tag("PERSON", "Kim Minsu")
+    v.tag("EMAIL", "kim@example.com")
+    return v
+
+
+def _titled_schema():
+    return {
+        "title": _TITLE,
+        "description": "A contact like Kim Minsu.",
+        "type": "object",
+        "properties": {"name": {"type": "string", "title": _TITLE, "description": "for example Kim Minsu", "examples": ["Kim Minsu"]}},
+        "required": ["name"],
+        "examples": [{"name": "Kim Minsu", _TITLE: "kim@example.com"}],
+    }
+
+
+@pytest.mark.parametrize("strategy", ["auto", "provider"])
+def test_response_format_keeps_its_top_title_where_it_binds_as_the_name(strategy):
+    pytest.importorskip("langchain.agents.middleware")
+    from langchain.agents import create_agent
+    from langchain.agents.structured_output import ProviderStrategy
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from newmean_pii.langchain import pii_middleware
+
+    bound = []
+
+    class Model(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            bound.append(kwargs)
+            return self
+
+    schema = _titled_schema()
+    model = Model(messages=iter([AIMessage('{"name": "[PERSON_1]"}')]), profile={"structured_output": True})
+    fmt = schema if strategy == "auto" else ProviderStrategy(schema)
+    agent = create_agent(model, tools=[], response_format=fmt, middleware=[pii_middleware(Finder(lambda t: []), vault=_titled_vault())])
+    out = agent.invoke({"messages": [HumanMessage("hi")]})
+    assert out["structured_response"] == {"name": "Kim Minsu"}
+    sent = bound[-1]["response_format"]["json_schema"]
+    assert sent["name"] == _TITLE and sent["schema"]["title"] == _TITLE  # (the name, and the title it is made from)
+    assert sent["schema"]["description"] == "A contact like [PERSON_1]."
+    # below the top a title is text, as in every schema
+    assert sent["schema"]["properties"]["name"] == {"type": "string", "title": "[USERNAME_1]", "description": "for example [PERSON_1]", "examples": ["[PERSON_1]"]}
+    assert sent["schema"]["examples"] == [{"name": "[PERSON_1]", _TITLE: "[EMAIL_1]"}]  # (keys as written, values hidden)
+    assert schema == _titled_schema()  # the application's schema is not changed
+
+
+def test_settings_keep_a_top_title_only_in_the_response_format_schema():
+    pytest.importorskip("langchain.agents.middleware")
+
+    sent = _settings_sent({
+        "response_format": {"type": "json_schema", "json_schema": {"name": _TITLE, "schema": _titled_schema()}},
+        "text": {"format": {"type": "json_schema", "name": _TITLE, "schema": _titled_schema()}},
+        "tools": [{"type": "function", "function": {"name": "f", "parameters": _titled_schema()}}],
+        "acme": {"response_format": {"type": "json_schema", "json_schema": {"name": _TITLE, "schema": _titled_schema()}}},
+    }, _titled_vault())
+    kept = sent["response_format"]["json_schema"]
+    assert kept["name"] == _TITLE and kept["schema"]["title"] == _TITLE
+    assert kept["schema"]["properties"]["name"]["title"] == "[USERNAME_1]" and kept["schema"]["description"] == "A contact like [PERSON_1]."
+    # text.format carries its name of its own, a tool's name is not its title, and an unknown provider's setting is data
+    assert sent["text"]["format"]["name"] == _TITLE and sent["text"]["format"]["schema"]["title"] == "[USERNAME_1]"
+    assert sent["tools"][0]["function"]["parameters"]["title"] == "[USERNAME_1]"
+    assert _TITLE not in json.dumps(sent["acme"])
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("strategy", ["auto", "provider"])
+def test_openai_gets_a_response_format_name_it_accepts(api, strategy):
+    """The request body ChatOpenAI writes (Chat Completions and the Responses API): the response format's name is the
+    held title as written, a name OpenAI accepts, and no known value is sent anywhere else."""
+    pytest.importorskip("langchain.agents.middleware")
+    pytest.importorskip("langchain_openai")
+    import httpx
+    from langchain.agents import create_agent
+    from langchain.agents.structured_output import ProviderStrategy
+    from langchain_core.messages import HumanMessage
+    from langchain_openai import ChatOpenAI
+
+    from newmean_pii.langchain import pii_middleware
+
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": {"message": "recorded", "type": "invalid_request_error"}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = ChatOpenAI(model="gpt-4o-mini", api_key="sk-test", http_client=client, max_retries=0,
+                           use_responses_api=api == "responses", profile={"structured_output": True})
+        fmt = _titled_schema() if strategy == "auto" else ProviderStrategy(_titled_schema())
+        agent = create_agent(model, tools=[], response_format=fmt, middleware=[pii_middleware(Finder(lambda t: []), vault=_titled_vault())])
+        with pytest.raises(Exception, match="recorded"):
+            agent.invoke({"messages": [HumanMessage("hi")]})
+    body = bodies[-1]
+    got = body["response_format"]["json_schema"] if api == "chat" else body["text"]["format"]
+    assert got["name"] == _TITLE and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", got["name"])
+    assert "A contact like [PERSON_1]." in json.dumps(got) and "for example [PERSON_1]" in json.dumps(got)
+    assert "Kim Minsu" not in json.dumps(body) and "kim@example.com" not in json.dumps(body)
+
+
 @pytest.mark.timing
 def test_message_names_take_time_in_proportion_to_their_size():
     """Doubling test: a message name with n known values in it, of 50 the vault holds (the bare placeholders are
@@ -4090,6 +4203,76 @@ def _settings_sent(settings, vault):
     return got.model_settings
 
 
+def test_settings_google_labels_and_bedrock_request_metadata_take_placeholders_without_brackets():
+    """1.7.3 standard, TR5: Google takes only lowercase letters, international characters, digits, "_" and "-" in a label,
+    Bedrock only letters, digits, white space and ":_@$#=/+,-." in request metadata, and both clients take only strings
+    there. The placeholders are written without brackets (lowercase in labels), in keys too, and a number the vault
+    holds fails the call. js/test/ai-sdk.test.ts has the same for AI SDK provider options."""
+    pytest.importorskip("langchain.agents.middleware")
+    v = _paths_vault()
+    v.tag("PERSON", "kim-minsu")
+    v.tag("PHONE", "821023456789")
+    sent = _settings_sent({
+        "labels": {"customer": "kim-minsu", "team": "sales-kim-minsu", "kim-minsu": "vip", "tier": "[gold]"},
+        "requestMetadata": {"customer": "Kim Minsu", "Kim Minsu": "vip"},
+        "request_metadata": {"customer": "Kim Minsu", "user": _HELD_ID},
+        "metadata": {"customer": "kim-minsu"},  # (elsewhere: data, in brackets)
+    }, v)
+    assert sent == {
+        "labels": {"customer": "person_2", "team": "sales-person_2", "person_2": "vip", "tier": "[gold]"},
+        "requestMetadata": {"customer": "PERSON_1", "PERSON_1": "vip"},
+        "request_metadata": {"customer": "PERSON_1", "user": "USERNAME_1"},
+        "metadata": {"customer": "[PERSON_2]"},
+    }
+    # two keys that become one placeholder stay two, told apart in the field's characters ("-2", not " #2")
+    assert _settings_sent({"requestMetadata": {"Kim Minsu": "a", "KIM MINSU": "b"}}, v) == {"requestMetadata": {"PERSON_1": "a", "PERSON_1-2": "b"}}
+    for field in ("labels", "requestMetadata", "request_metadata"):
+        with pytest.raises(TypeError, match="a number the vault holds"):
+            _settings_sent({field: {"phone": 821023456789}}, v)
+    # deeper than the top of the settings, the names are data like any other
+    assert _settings_sent({"acme": {"labels": {"customer": "kim-minsu"}}}, v) == {"acme": {"labels": {"customer": "[PERSON_2]"}}}
+
+
+def test_schema_keywords_that_are_not_json_schemas_are_data():
+    """1.7.3, the owner's decision of 2026-12-01: in a JSON schema (a schema setting, a response format, a tool's
+    parameters) a keyword the schema reader does not know is data: its strings, its numbers that are known values and
+    its keys are hidden. Types, literal constraints, required names, numbers and references stay; so does the name of a
+    schema given as {"name": ..., "schema": ...}. js/test/ai-sdk.test.ts has the same."""
+    pytest.importorskip("langchain.agents.middleware")
+    v = _paths_vault()
+    schema = {
+        "type": "object", "x-note": "Kim Minsu", "note": "for Kim Minsu", "connectorId": "Kim Minsu",
+        "x-meta": {"owner": "Kim Minsu", "Kim Minsu": ["Kim Minsu", 4096], "code": 4096},
+        "properties": {
+            "a": {"type": "string", "x-note": "Kim Minsu", "enum": ["Kim Minsu"], "const": "Kim Minsu", "default": "Kim Minsu",
+                  "pattern": "^Kim Minsu$", "format": "email", "minLength": 4096},
+            "Kim Minsu": {"type": "string"},
+        },
+        "required": ["a", "Kim Minsu"], "$defs": {"d": {"type": "string", "x-owner": "Kim Minsu"}}, "$ref": "#/$defs/Kim Minsu",
+    }
+    want = {
+        "type": "object", "x-note": "[PERSON_1]", "note": "for [PERSON_1]", "connectorId": "[PERSON_1]",
+        "x-meta": {"owner": "[PERSON_1]", "[PERSON_1]": ["[PERSON_1]", "[ID_NUMBER_1]"], "code": "[ID_NUMBER_1]"},
+        "properties": {
+            "a": {"type": "string", "x-note": "[PERSON_1]", "enum": ["Kim Minsu"], "const": "Kim Minsu", "default": "Kim Minsu",
+                  "pattern": "^Kim Minsu$", "format": "email", "minLength": 4096},
+            "Kim Minsu": {"type": "string"},
+        },
+        "required": ["a", "Kim Minsu"], "$defs": {"d": {"type": "string", "x-owner": "[PERSON_1]"}}, "$ref": "#/$defs/Kim Minsu",
+    }
+    sent = _settings_sent({
+        "response_schema": schema, "response_json_schema": schema, "responseSchema": schema,
+        "generation_config": {"response_schema": schema},
+        "response_format": {"type": "json_schema", "json_schema": {"name": "Kim Minsu", "schema": schema}},
+    }, v)
+    assert sent == {
+        "response_schema": want, "response_json_schema": want, "responseSchema": want,
+        "generation_config": {"response_schema": want},
+        "response_format": {"type": "json_schema", "json_schema": {"name": "Kim Minsu", "schema": want}},
+    }
+    assert "Kim Minsu" not in json.dumps({k: v for k, v in sent["response_schema"].items() if k not in ("properties", "required", "$ref")})
+
+
 def test_settings_identifiers_numbers_and_schemas_hold_only_at_their_exact_paths():
     pytest.importorskip("langchain.agents.middleware")
     from newmean_pii.langchain import _SETTINGS_PATHS
@@ -4126,7 +4309,9 @@ def test_settings_every_identifier_name_below_every_field_a_provider_defines_is_
     from newmean_pii.langchain import _OPTION_KEPT, _SETTINGS_FIELDS, _SETTINGS_PATHS
 
     v = _paths_vault()
-    fields = sorted(set(_SETTINGS_FIELDS) | {p[0] for p in _SETTINGS_PATHS["ids"]})
+    # (a field that is itself a JSON schema, such as response_schema, is read as a schema; the schema tests cover it)
+    schemas = {p[0] for p in _SETTINGS_PATHS["schemas"] if len(p) == 1}
+    fields = sorted((set(_SETTINGS_FIELDS) | {p[0] for p in _SETTINGS_PATHS["ids"]}) - schemas)
     names = sorted(_OPTION_KEPT)
     maps = {"logit_bias", "logitBias", "headers", "extra_headers"}
     expected = {("response_format", "type"), ("tool_choice", "type"), ("tool_choice", "server_label")} | {(f, n) for f in maps for n in names}

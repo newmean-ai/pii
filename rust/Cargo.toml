@@ -1,9 +1,9 @@
 [package]
 name = "newmean-pii"
-version = "1.7.2"
+version = "1.7.3"
 edition = "2021"
 rust-version = "1.70"
-description = "On-device PII detection, masking and extraction in 54 languages: small models (2.6 to 15.5 MB) that run inside your process, no service and no API key."
+description = "On-device PII detection, masking and extraction in 54 languages, before text reaches an LLM or a log: small models (2.6 to 15.5 MB) that run inside your process, no service and no API key."
 license = "Apache-2.0"
 repository = "https://github.com/newmean-ai/pii"
 homepage = "https://github.com/newmean-ai/pii/tree/main/rust"

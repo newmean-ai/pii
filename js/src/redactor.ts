@@ -8,7 +8,7 @@ import { checkListsId, Lists, publicSpans, type AllowEntry, type BlockEntry } fr
 import { restoreSpans, stripEmoji } from "./emoji.js";
 import { Tokenizer, type WebTokenizerFile } from "./tokenizer.js";
 import type { Label, Span } from "./types.js";
-import { applyVault, applyVaultRanges, escapedReadings, joinedToNumber, narrowed, tagFound, tagRanges, valueSpans, vaultReach, vaultTags, type Reading, type ValueRange, type Vault } from "./vault.js";
+import { applyVault, applyVaultRanges, canJoinNumber, escapedReadings, joinedToNumber, narrowed, tagFound, tagRanges, valueSpans, vaultReach, vaultTags, type Reading, type ValueRange, type Vault } from "./vault.js";
 import type { Engine, EngineName } from "./engines/engine.js";
 import type { Ort } from "./engines/onnxruntime.js";
 
@@ -319,11 +319,18 @@ function withKnownRanges(
     }
     return lo;
   };
-  const out: ValueRange[] = [];
+  let out: ValueRange[] = [];
   let i = 0;
+  let first = true;
   for (const h of hits) {
     const a = at(h.start);
     const b = at(h.end);
+    if (first) {
+      // (the ranges before the first hit, found by the same scan and copied at once)
+      first = false;
+      while (i < ranges.length && ranges[i].b <= a) i++;
+      out = ranges.slice(0, i);
+    }
     while (i < ranges.length && ranges[i].b <= a) out.push(ranges[i++]);
     const over: ValueRange[] = [];
     if (out.length > 0 && out[out.length - 1].b > a) over.push(out.pop()!); // one that was merged just before
@@ -407,7 +414,21 @@ export function redactReadings(
   };
   // (the text as the vault reads it, full-width ASCII as ASCII: "１ｅ＋４５２４" is "1e+4524", where 4524 is an exponent)
   const plain = narrowed(text);
+  // (the answer of `joined` for a place and a value is kept for this call: it reads only the readings above, which do not
+  // change in it)
+  const joinedKept = new Map<string, boolean>();
   const joined = (a: number, b: number, value: string) => {
+    // (a value no number can be joined to is answered at once and not kept: only the others are, B5 (e))
+    if (!canJoinNumber(value)) return false;
+    const key = `${a},${b},${value}`;
+    let got = joinedKept.get(key);
+    if (got === undefined) joinedKept.set(key, (got = joinedNow(a, b, value)));
+    return got;
+  };
+  const joinedNow = (a: number, b: number, value: string) => {
+    // (a value that neither starts nor ends with a digit and is no signed number is joined in no reading: since 1.7.3,
+    // the readings are not looked at for it)
+    if (!canJoinNumber(value)) return false;
     if (joinedToNumber(plain, a, b, value) || wholes.some((r) => holds(r, a, b, value))) return true;
     let lo = 0;
     let hi = parts.length;
@@ -470,14 +491,36 @@ export function redactReadings(
     // the vault's known values in every reading, also where they are written another way (white space, a number's spelling)
     // (what is found in one reading is looked at in the others as well: "4524" behind the "+" of "1e+4524" stands free
     // in the form-field reading, where the "+" is a space, and is an exponent all the same)
-    for (const r of [{ text } as Reading | { text: string; map?: undefined; core?: undefined }, ...views]) {
+    // (a hit this round applied already, at the same place of the text with the same label and value, changes nothing
+    // when it comes again from another reading: some range covers its place since, ranges only grow, and one that is
+    // exactly its place holds a value at least as old. Since 1.7.3 it is not applied again)
+    // (kept by place in the text, start * (length + 1) + end, with the label and value compared as they are: no key
+    // string is made per hit, and nothing is made for a reading without hits, B5 (e))
+    let applied: Map<number, { label: string; value: string }[]> | undefined;
+    const width = text.length + 1;
+    for (let v = -1; v < views.length; v++) {
+      const r: Reading | { text: string; map?: undefined; core?: undefined } = v < 0 ? { text } : views[v];
       const { map, core } = r;
-      const place = (i: number) => (map ? map[i] : i);
-      let hits = vault.find(r.text, { loose, variants: true });
-      // (in a reading of a part of the text, what neither touches nor holds any of its escapes is found in the text as
-      // written, where what stands around it is known)
-      if (map && core) hits = hits.filter((h) => map[h.start] <= core[1] && map[h.end] >= core[0]);
-      ranges = withKnownRanges(ranges, r, loose ? hits : hits.filter((h) => !joined(place(h.start), place(h.end), h.value)), vault.age);
+      const found = vault.find(r.text, { loose, variants: true });
+      // (one pass, in the order of the hits: in a reading of a part of the text, what neither touches nor holds any of
+      // its escapes is found in the text as written, where what stands around it is known; then what was applied this
+      // round already, and with a record what is joined to a number)
+      const hits: typeof found = [];
+      for (const h of found) {
+        const a = map ? map[h.start] : h.start;
+        const b = map ? map[h.end] : h.end;
+        if (map && core && !(a <= core[1] && b >= core[0])) continue;
+        if (applied?.get(a * width + b)?.some((x) => x.label === h.label && x.value === h.value)) continue;
+        if (!loose && joined(a, b, h.value)) continue;
+        hits.push(h);
+      }
+      for (const h of hits) {
+        const k = (map ? map[h.start] : h.start) * width + (map ? map[h.end] : h.end);
+        const same = (applied ??= new Map()).get(k);
+        if (same) same.push(h);
+        else applied.set(k, [h]);
+      }
+      ranges = withKnownRanges(ranges, r, hits, vault.age);
     }
     const size = vault.size;
     for (const r of ranges) tagFound(vault, r.label, r.value);

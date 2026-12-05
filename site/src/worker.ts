@@ -1,5 +1,7 @@
 // pii.newmean.ai Worker. Static pages come from the assets binding; the Worker only runs for:
 // - /: the demo (public/demo/), served at the root with a <base> so its relative paths still resolve to /demo/;
+// - /demo, /demo/, /demo/index.html: the demo's old address, moved permanently to / (query kept) so search engines keep one
+//   page; the demo's files under /demo/ are still served as they are;
 // - /mobile-bench: redirect to the trailing-slash URL so the page's relative paths resolve (query kept);
 // - /mobile-bench/models/*: model files; while the Worker secret BENCH_KEY is set, only with that share code (?k=);
 // - /api/bench: phone-bench results from the page, stored in D1. No IP or other request metadata is stored.
@@ -15,6 +17,7 @@ interface Env {
 }
 
 const MAX_BODY = 64 * 1024;
+const OLD_DEMO = new Set(["/demo", "/demo/", "/demo/index.html"]);
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -97,6 +100,7 @@ export default {
       const page = await env.ASSETS.fetch(new Request(`${url.origin}/demo/`, request));
       return new HTMLRewriter().on("meta[charset]", { element: (el) => void el.after('<base href="/demo/">', { html: true }) }).transform(page);
     }
+    if (OLD_DEMO.has(url.pathname)) return Response.redirect(`${url.origin}/${url.search}`, 301);
     if (url.pathname === "/mobile-bench") return Response.redirect(`${url.origin}/mobile-bench/${url.search}`, 301);
     if (url.pathname === "/api/bench") return saveRun(request, env);
     if (url.pathname === "/api/demo") return saveDemo(request, env);

@@ -25,6 +25,7 @@ import {
   blockForm,
   carriesContent,
   createMasker,
+  keptTexts,
   librarySchema,
   relaxedSchema,
   storedAs,
@@ -288,6 +289,75 @@ function heldFields(model: unknown, held: (x: unknown) => boolean, made = true, 
   return [...new Set(out)];
 }
 
+// LangChain's own fields of a chat model: not sent to a provider (run metadata and tags go to tracing)
+const LANGCHAIN_FIELDS = new Set(["callbacks", "tags", "metadata", "verbose", "cache", "caller", "name", "disableStreaming", "outputVersion"]);
+/** Plain JSON that reads the same each time: strings, numbers, booleans, null, and lists and plain objects of them held
+ *  in data properties (no getter, no toJSON, no class instance, no Proxy trap is run to tell: only descriptors are read,
+ *  and a Proxy of a plain object is not told apart, as JSON.stringify does not). */
+function isPlain(v: unknown, depth = 0): boolean {
+  if (v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") return true;
+  if (typeof v !== "object" || depth > 32) return false;
+  const proto = Object.getPrototypeOf(v);
+  if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
+  for (const k of Reflect.ownKeys(v)) {
+    const d = Object.getOwnPropertyDescriptor(v, k);
+    if (!d || !("value" in d) || (k === "toJSON" && d.enumerable !== undefined)) return false;
+    if (typeof k === "string" && d.enumerable && !isPlain(d.value, depth + 1)) return false;
+  }
+  return true;
+}
+
+/** The fields of a model (and of the model a binding holds) that hold a value the vault knows (`held` tells) and that
+ *  its `invocationParams` does not read: plain data only (strings, lists, plain objects), not LangChain's own fields,
+ *  its kwargs objects or the chat models it keeps. Such a field reaches the request some other way, where the copy
+ *  cannot hide it (since 1.7.3: @langchain/google-genai puts `safetySettings` into its client when it is made, and it
+ *  was sent as written). Which fields `invocationParams` reads is what the copy of the model read into its snapshots
+ *  when the call was checked (`READ_FIELDS`); nothing is read again. A field that holds the same value as one it reads is
+ *  another name of that one (`stop` and `stopSequences`). A model that keeps chat models of its own and makes its
+ *  requests through them (ChatOpenAI keeps two) is not read here: the chat models it keeps are copied and checked as it
+ *  is. A model whose copy read nothing (one that reports its parameters only with the call's options) is left to the
+ *  copy, which reads and hides them then. */
+const READ_FIELDS = Symbol("newmean-pii read fields");
+/** Plain JSON (isPlain) written as text from its descriptors: no getter and no Proxy trap runs (JSON.stringify would
+ *  read a Proxy's properties through its trap, a second read of what the copy read once). */
+function plainText(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
+  const entries = Object.entries(Object.getOwnPropertyDescriptors(v)).filter(([k, d]) => d.enumerable && !(Array.isArray(v) && k === "length"));
+  const items = entries.map(([k, d]) => (Array.isArray(v) ? "" : `${JSON.stringify(k)}:`) + plainText(d.value));
+  return Array.isArray(v) ? `[${items.join(",")}]` : `{${items.join(",")}}`;
+}
+function unreadFields(copy: unknown, held: (x: unknown) => boolean, at = "", seen = new Set<object>()): string[] {
+  if (copy === null || typeof copy !== "object" || seen.has(copy)) return [];
+  seen.add(copy);
+  const c = copy as Record<string | symbol, unknown>;
+  const name = (k: string) => (at === "" ? k : `${at}.${k}`);
+  const out: string[] = [];
+  const info = typeof c[READ_FIELDS] === "function" ? (c[READ_FIELDS] as () => { model: Record<string, unknown>; read: Set<string> })() : undefined;
+  if (info && info.read.size > 0 && typeof info.model._getModelInstance !== "function") {
+    const m = info.model;
+    const own = Object.entries(Object.getOwnPropertyDescriptors(m));
+    const keeps = own.some(([k, d]) => k !== "bound" && "value" in d && isChatModel(d.value));
+    if (!keeps) {
+      const json = (x: unknown) => (isPlain(x) ? plainText(x) : undefined);
+      const values = (k: string) => {
+        const d = Object.getOwnPropertyDescriptor(m, k);
+        return d && "value" in d ? json(d.value) : undefined;
+      };
+      const readValues = new Set<string | undefined>([...info.read].map(values));
+      readValues.delete(undefined);
+      for (const [k, d] of own) {
+        // (data fields only, by their descriptors: no getter runs; only plain JSON, which reads the same each time)
+        if (!d.enumerable || !("value" in d) || info.read.has(k) || LANGCHAIN_FIELDS.has(k) || k.startsWith("lc_") || isKwargs(k)) continue;
+        if (!isPlain(d.value) || readValues.has(json(d.value))) continue;
+        if (held({ [k]: d.value })) out.push(name(k));
+      }
+    }
+  }
+  const bound = Object.getOwnPropertyDescriptor(c, "bound");
+  if (bound && "value" in bound) out.push(...unreadFields(bound.value, held, name("bound"), seen));
+  return out;
+}
+
 /** What the copies of a model for one call share (since 1.7.2, release gate 8). */
 interface CopyState {
   /** The copies give their parameters and kwargs objects hidden: set once the call is checked, before it is sent. */
@@ -459,6 +529,8 @@ function hidingModel(model: unknown, hide: (params: unknown) => unknown, check: 
       return d === undefined || !("value" in d) || typeof d.value !== "function";
     });
     const snaps = new Map<string, { value: unknown } | { error: unknown }>();
+    // (the fields read into their snapshots so far, for unreadFields: the model, and what it reported its parameters from)
+    Object.defineProperty(out, READ_FIELDS, { value: () => ({ model: m, read: new Set(snaps.keys()) }), enumerable: false });
     const hidden = new Map<string, unknown>();
     /** The snapshot of the field `k` (`self`: the object it is read on). */
     const snapshot = (k: string, self: object): unknown => {
@@ -891,9 +963,17 @@ export function piiMiddleware(options: PiiMiddlewareOptions = {}) {
     return { ...answer, structuredResponse: restoreData(v, answer.structuredResponse, values), messages };
   };
 
-  return createMiddleware({
+  const middleware = createMiddleware({
     name: "NewmeanPiiMiddleware",
     wrapModelCall: async (request, handler) => {
+      // (one call for what the middleware keeps of the detector: the texts of the last call and 256 others, since 1.7.3)
+      const done = masker.begin();
+      try {
+        return await modelCall();
+      } finally {
+        done();
+      }
+      async function modelCall(): Promise<Awaited<ReturnType<typeof handler>>> {
       // one call: nothing is written into the vault if it is cleared while the call is masked, and the placeholders this
       // call puts in are collected (not the ones a model wrote in earlier answers and tool calls)
       // (and the trees of what it builds into JSON, each object once: MaskContext.trees)
@@ -973,6 +1053,11 @@ export function piiMiddleware(options: PiiMiddlewareOptions = {}) {
         unheld = new Set(named.filter(unreported));
         state.hiding = true;
         check(own);
+        // a field the model does not report, where a known value would be sent as written: the call is not sent
+        const unread = unreadFields(own, held);
+        if (unread.length > 0) {
+          throw new TypeError(`[@newmean-ai/pii] the model's own field ${unread.map((f) => `"${f}"`).join(", ")} holds a value the vault knows, and the middleware cannot follow it into the request (the model does not report it in its invocationParams), so the call is not sent`);
+        }
       }
       // The tools and the response format are bound by the agent itself: with known values, the model is given as a
       // copy that hides them in that binding and reads the structured response back (see binding). A model that
@@ -999,6 +1084,9 @@ export function piiMiddleware(options: PiiMiddlewareOptions = {}) {
       if (structured !== null && typeof structured === "object" && "structuredResponse" in structured && Array.isArray(structured.messages))
         return restoreStructured(vault, { ...structured, messages: structured.messages.map(written) } as { structuredResponse: unknown; messages: unknown[] }, generation, values) as never;
       return answer as never;
+      }
     },
   });
+  keptTexts.set(middleware, () => keptTexts.get(masker)?.() ?? 0);
+  return middleware;
 }

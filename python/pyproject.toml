@@ -12,14 +12,16 @@ license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "newmean.ai" }]
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["pii", "privacy", "redaction", "anonymization", "ner", "multilingual", "on-device", "langchain", "litellm", "presidio", "llm", "pii-detection", "pii-redaction", "data-masking", "llm-security", "guardrails"]
+keywords = ["pii", "privacy", "redaction", "anonymization", "ner", "multilingual", "on-device", "langchain", "litellm", "presidio", "langfuse", "llm", "pii-detection", "pii-redaction", "pii-masking", "data-masking", "data-privacy", "llm-privacy", "llm-security", "guardrails"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
   "Operating System :: OS Independent",
   "Programming Language :: C",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Topic :: Security",
   "Topic :: Text Processing :: Linguistic",
   "Typing :: Typed",
@@ -31,9 +33,13 @@ litellm = ["litellm"]
 presidio = ["presidio-analyzer"]
 
 [project.urls]
-Homepage = "https://newmean.ai"
+Homepage = "https://pii.newmean.ai"
+Documentation = "https://github.com/newmean-ai/pii/blob/main/python/README.md"
 Repository = "https://github.com/newmean-ai/pii"
+Issues = "https://github.com/newmean-ai/pii/issues"
+Changelog = "https://github.com/newmean-ai/pii/releases"
 Models = "https://huggingface.co/newmean-ai"
+Results = "https://pii.newmean.ai/results/"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
@@ -46,7 +52,7 @@ version = { attr = "newmean_pii.__version__" }
 newmean_pii = ["py.typed", "*.pyi"]
 
 [tool.setuptools.exclude-package-data]
-newmean_pii = ["*.c"]
+newmean_pii = ["*.c", "*.h"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

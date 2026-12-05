@@ -51,8 +51,9 @@ class Sdist(sdist):
 
 ext = Extension(
     "newmean_pii._core",
-    sources=["src/newmean_pii/_core.c"] + [rel(CORE / f) for f in CORE_FILES if f.endswith(".c")],
-    include_dirs=[rel(CORE), rel(CORE / "src")],
+    sources=["src/newmean_pii/_core.c", "src/newmean_pii/_search.c"] + [rel(CORE / f) for f in CORE_FILES if f.endswith(".c")],
+    include_dirs=[rel(CORE), rel(CORE / "src"), "src/newmean_pii"],
+    depends=["src/newmean_pii/_search.h"],
     define_macros=[("Py_LIMITED_API", "0x03090000")] if LIMITED else [],
     py_limited_api=LIMITED,
 )

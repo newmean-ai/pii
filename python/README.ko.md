@@ -5,6 +5,10 @@
 텍스트를 저장·로그 기록·LLM 전송하기 전에 **내 컴퓨터 안에서** 개인정보를 찾아 가립니다. 작은 다국어 토큰 분류
 모델(54개 언어)이 C 확장 모듈에서 돌고, 첫 다운로드 뒤에는 네트워크를 쓰지 않으며 의존 패키지도 없습니다. npm 패키지
 [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii)의 Python 판으로, 같은 모델에서 같은 구간을 냅니다.
+어댑터([통합](#통합)): LangChain 미들웨어는 OpenAI, Anthropic 등 LLM에 프롬프트가 가기 전에 메시지를 가리고, LiteLLM
+가드레일은 프록시에서 가리고, Presidio는 모델의 탐지 결과를 인식기로 받고, Langfuse는 트레이스를 저장하기 전에 mask 함수에
+넘기는 것을 가립니다. vault를 쓰면 LangChain 미들웨어가 이번 호출의 자리표시자를, 모델이 쓴 그대로일 때, 답변에서 원래
+값으로 되돌립니다.
 
 ```bash
 pip install newmean-pii
@@ -116,9 +120,9 @@ fetch_model(size, variant=None, cache_dir=None)  # 미리 내려받고 검증; �
 
 - **속도**: Apple M5 Pro 한 스레드에서 짧은 텍스트 하나에 nano 약 6.5 ms, medium 약 10 ms, 1,000토큰 텍스트는 0.22초(nano)
   ~0.35초(medium)(arm64, 1.5.0부터). 긴 텍스트는 256토큰 창으로 겹쳐 나눠 처리합니다.
-  x86-64는 AMD EPYC 9V74 한 스레드(GitHub Actions `ubuntu-24.04` 러너, 2026-11-25; 평균 40토큰인 짧은 글 227개와 1,010토큰
-  글 하나)에서 `sse`로 짧은 텍스트 하나에 nano 약 23 ms, medium 약 35 ms, 1,000토큰은 0.63초(nano)~0.94초(medium),
-  `avx2`로 약 13 ms와 19 ms, 0.27초~0.41초입니다(1.7.2 커널의 manylinux 휠, `sse`는 `NEWMEAN_PII_KERNEL=sse`로 고정).
+  x86-64는 Intel Core i7-8700B 한 스레드(AVX2와 FMA, AVX-512 없음; GitHub Actions `macos-15-intel` 러너, 2026-11-26,
+  1.7.2 휠)에서 2,978자(1,264토큰) 글 하나에 nano는 `sse` 1.14초, `avx2` 0.54초, `avx2+fma` 0.34초, medium은 1.65, 0.83,
+  0.54초입니다(거기서 기본은 `avx2`이고, `sse`와 `avx2+fma`는 `NEWMEAN_PII_KERNEL`로 정함).
 - **커널**: `info()["build"]`는 그 프로세스가 쓰는 행렬 커널의 이름입니다. `+fma`가 없는 커널은 어느 CPU에서나 로짓이
   비트 단위로 같고 npm 패키지의 기본 WebAssembly 빌드와도 같습니다. `+fma` 커널은 곱셈과 덧셈을 융합해 더 빠르고, 로짓이
   마지막 비트에서 달라 드물게 구간이 달라질 수 있습니다. arm64는 `neon+fma`, Windows 휠(MSVC)은 `scalar`를 씁니다.
@@ -342,7 +346,9 @@ vault를 여러 사용자가 함께 쓰면 안 됩니다. 한 사용자의 답�
   글처럼 가립니다.
 - `HumanMessage`나 `ChatMessage`의 `name`에 든 아는 값은 괄호 없는 자리표시(`PERSON_1`, 공급자가 그 자리에 받는 꼴)로
   보내며 되돌리지 않습니다. 공급자는 그 자리에 글자, 숫자, `_`, `-`만 받으므로, 두 단어 이상인 아는 값은 이어 쓴 꼴로도
-  찾습니다(`Kim Minsu`에 대해 `Kim_Minsu`, `kim-minsu`, `KimMinsu`). 한 단어인 값은 쓰인 그대로 찾습니다.
+  찾습니다(`Kim Minsu`에 대해 `Kim_Minsu`, `kim-minsu`, `KimMinsu`). 한 단어인 값은 쓰인 그대로 찾습니다. Google이
+  그런 글자만 받는 모델 설정 `labels`(소문자로 `person_1`)와 Bedrock의 `requestMetadata`, `request_metadata`도 키까지
+  그렇게 씁니다. 그 자리의 vault가 가진 숫자는 호출을 실패시킵니다.
 - 추론 글은 `restore_reasoning=True`일 때만 되돌립니다. 모델이 쓴 추론 글은 쓴 그대로 다시 보냅니다(공급자가 서명하기
   때문입니다). vault가 나중에 배운 값이 들어 있어도 그렇습니다. 그 값은 모델이 썼으므로 공급자가 이미 가진 값입니다.
   JSON 답변(구조화 출력)은 문자열 값 안에서 되돌리고, 에이전트의 `structured_response`도 되돌립니다(pydantic 모델,
@@ -397,7 +403,10 @@ vault와 함께면 `mode="tag"`만 받고, 다른 mode는 `ValueError`를 냅니
   `generationConfig.thinkingConfig.thinkingBudget`, `generation_config.thinking_config.thinking_budget`,
   `additionalModelRequestFields`와 `additional_model_request_fields` 아래의 `thinking.budget_tokens`. 거기의 문자열은
   읽습니다.
-- JSON 스키마(도구의 스키마처럼 읽음. 설명·제목·예시는 숨기고 속성 이름과 `enum`·`const`·`default`·`pattern`은 그대로):
+- JSON 스키마(도구의 스키마처럼 읽음. 설명·제목·예시는 숨기고 속성 이름, 타입, `enum`·`const`·`default`·`pattern`·`format`,
+  `required`, 수치 제한, 참조는 그대로. 1.7.3부터 `response_format.json_schema.schema`의 맨 위 제목도 그대로.
+  langchain-openai가 이것으로 응답 형식 이름을 만듦. 1.7.3부터 `x-note`처럼 JSON Schema에 없는 키워드는 데이터라서 그
+  문자열, 아는 숫자, 키를 숨김):
   `response_format.json_schema.schema`, `text.format.schema`, `tools[].parameters`, `tools[].input_schema`,
   `tools[].function.parameters`, `functions[].parameters`, `responseSchema`, `response_schema`, `responseJsonSchema`,
   `response_json_schema`, `output_format.schema`, `outputFormat.schema`, `output_config.format.schema`,
@@ -407,7 +416,10 @@ vault와 함께면 `mode="tag"`만 받고, 다른 mode는 `ValueError`를 냅니
 설정도 메시지처럼 먼저 JSON으로 만듭니다. 공급자가 정한 필드에서 JSON 꼴이 없는 객체(스키마의 클래스, `httpx.Timeout`)는
 그대로 두고, 어느 공급자도 정하지 않은 설정, `extra_body`, 시스템 프롬프트·instructions·input, 그리고 어디에 있든 앱의
 맵(`metadata`, `labels`, `tags`, `variables`)에서는 호출을 실패시킵니다. 도구 이름과 스키마 속성 이름은 쓰인 그대로
-둡니다. 이 필드에서 새 값을 찾지는 않으니 개인정보를 넣지 마세요. 호출의 메시지에 자리표시가 있으면 응답 형식의 스키마는 `format`과 `pattern` 없이 모델에
+둡니다. 응답 형식의 이름과, langchain-openai가 그 이름으로 보내는 스키마의 맨 위 제목(`response_format.json_schema.name`,
+Responses API의 `text.format.name`. 1.7.3부터. 1.7.2는 그 자리의 아는 제목을 숨겨 OpenAI가 요청을 거부했습니다), 스키마의
+`examples` 안 객체의 키도 그대로 둡니다(그 안의 문자열과 숫자는 숨깁니다). 도구 이름·속성 이름처럼 공급자가 요구하는
+식별자이고, 예시의 키는 그 스키마의 속성 이름입니다. 이 필드에서 새 값을 찾지는 않으니 개인정보를 넣지 마세요. 호출의 메시지에 자리표시가 있으면 응답 형식의 스키마는 `format`과 `pattern` 없이 모델에
 갑니다(`datetime.date` 필드나 pattern은 `[DATE_OF_BIRTH_1]`을 담을 수 없음). 에이전트는 이번 호출의 값을 되돌린 답변을
 읽고 검사합니다. 이를 위해 복사할 수 없는 모델(pydantic 채팅 모델이 아닌 것)은 응답 형식에 아는 값이 있으면 호출을
 실패시킵니다. 요청에 들어가는 모델 자신의 필드도 키가 무엇이든 데이터입니다(1.7.2부터). `model_kwargs`(`user`,
@@ -488,8 +500,8 @@ Anthropic 클라이언트는 `extra_body`를 본문에 합치며, 그 안의 `me
 - 미들웨어 하나에 vault 하나: 한 번 만들어 여러 대화(여러 `thread_id`)에 쓰는 컴파일된 에이전트는 vault를 함께 씁니다. 대화마다
   만드세요. vault는 LangGraph 체크포인터에 들지 않습니다. `to_json()`을 대화 옆에 직접 저장하세요.
 - vault에는 크기 제한이 없습니다. 미들웨어는 가장 최근에 쓴 답변과 도구 호출 4,096개의 기록(그보다 오래된 것은 느슨하게 찾아
-  더 가릴 뿐 덜 가리지 않습니다)과 최근 글 256개에 대한 모델의 구간을 기억합니다. 모델 호출 중 흘려보내는 토큰에는 자리표시가
-  보이고, 에이전트가 보관하는 메시지에는 값이 들어 있습니다.
+  더 가릴 뿐 덜 가리지 않습니다)과, 마지막 호출의 글과 그 밖의 글 최대 256개에 대한 검출기의 결과를 기억합니다. 모델 호출 중
+  흘려보내는 토큰에는 자리표시가 보이고, 에이전트가 보관하는 메시지에는 값이 들어 있습니다.
 - 구간은 vault 세대와 탐지기 설정마다 따로 두고(결과는 그것을 낸 설정 아래에만 둡니다), vault는 호출마다 다시 적용합니다. 그래서
   나중에 배운 값이 전에 가린 글도 덮습니다. 한 글에서 배운 값은 첫 호출부터 그 글의 어디에서든 가리고, 모델이 아는 값이나 더 큰
   합친 구간 안에서 찾은 것도 배웁니다. 모델이 찾은 값은 구간이 값 둘레에서 함께 잡은 것을 빼고
@@ -513,11 +525,15 @@ Anthropic 클라이언트는 `extra_body`를 본문에 합치며, 그 안의 `me
   패키지 시험, 구조화 출력 확인, 공유 코퍼스, OpenAI·Anthropic 어댑터의 요청 본문을 둘 다에서 돌렸습니다. extra는
   langchain 1.4.0 이상을 받습니다(1.6은 1.0 이상). 그보다 이른 릴리스는 지원하지 않습니다. 패키지 시험이 1.0.0에서 돌지
   않고, 1.0과 1.4 사이의 릴리스에서는 이번 배포를 확인하지 않았습니다.
-- **시간.** vault의 일은 글 길이 × 아는 값 수에 비례해 늡니다. 아는 값이 수천 개인 큰 데이터는 더 느립니다. 아는 값
-  2,000개로 JSON 행 2,000개(181 KB)에 호출마다 1.8초, 행 4,000개(362 KB)에 3.5~3.8초, 산문 1 MB에 6.9~7.0초, 겹친
-  인코딩(퍼센트·폼 인코딩, 유니코드 이스케이프, JSON 안의 JSON) 512 KB에 13.8~14.2초가 걸렸습니다(vault 일만, 모델 없음.
-  Apple M5 Pro와 Python 3.14에서 두 차례, 각각 세 번 부른 중앙값). 모든 모양에서 아는 값 2,000개와 1 MB를 호출당 2초 안에
-  하는 더 빠른 찾기는 1.7.3에서 합니다.
+- **시간.** 1.7.3부터 vault는 아는 값 전부를 글 하나에서 한 번에, C 확장 안에서 찾습니다. 호출 전에 vault에 아는 값
+  2,000개를 넣어 두고 1 MiB를 보낸 호출은 여섯 모양 모두에서 길어야 1.70초였습니다. 여섯 모양은 산문, 로그 줄, JSON
+  글, JSON 데이터, 겹친 인코딩(퍼센트·폼 인코딩, 유니코드 이스케이프, JSON 안의 JSON), 아는 값이 키인 데이터입니다. 모양마다
+  가장 느린 중앙값: 산문 0.14초, 로그 줄 0.18초, JSON 글 1.14초, JSON 데이터 1.12초,
+  겹친 인코딩 1.67초, 키 0.86초. 값을 넣는 데도 시간이 듭니다. 새 vault, `tag` 호출 2,000번, 첫 호출을 함께
+  재면 길어야 1.73초였습니다(겹친 인코딩, 섞인 값). 섞인 아는 값 500개, 1,000개, 2,000개로 겹친 인코딩 1 MiB에
+  1.62초, 1.67초, 1.70초가 걸렸습니다(세 번 부른 중앙값). vault 일만, 모델 없음: LangChain 미들웨어에
+  이름 2,000개와 섞인 값 2,000개(네 문자 체계의 이름, 이메일 주소, 전화번호, 신분증 번호, 우편 주소)로, Apple M5 Pro와
+  Python 3.14.7에서 호출마다 열 번(다섯 번씩 두 차례), 2026-12-05.
 
 **LiteLLM 프록시**: 따로 띄울 서비스가 없는 guardrail입니다. `config.yaml`에:
 

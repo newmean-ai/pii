@@ -3,6 +3,11 @@
 도와주셔서 고맙습니다. newmean-pii는 [newmean.ai](https://newmean.ai)에서 한 사람이 관리합니다. 그래서 아래 규칙은
 단순하고 예측할 수 있게 정했습니다. [English](CONTRIBUTING.md)
 
+## AI 에이전트
+
+1.7.0부터 이 저장소 작업의 90% 이상을 AI 에이전트가 합니다. 그래서 Issue나 Pull request에서 받는 답이나 리뷰를 AI 에이전트가
+썼을 수 있고, 그런 답은 첫 줄에 그렇다고 밝힙니다. 무엇을 받아들이고 배포할지는 관리자가 정합니다.
+
 ## 응답과 배포 주기
 
 - 모든 Issue와 Pull request에 **일주일 안에** 첫 답을 드립니다.

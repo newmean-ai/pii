@@ -1,3 +1,12 @@
+## 1.7.3
+
+- Models `newmean-pii-<size>` v1.1.0, as in 1.7.2. The Dart code and its native core are those of 1.7.2, so
+  `detect`, `redact` and `PiiVault` give the same results; only the version string is new (`1.7.3`). The faster
+  known-value search of 1.7.3 is in the npm and Python packages.
+- Package metadata: the homepage is https://pii.newmean.ai, and a documentation link names the README.
+- Tests: one helper for the timing tests that double their input (`test/doubling.dart`), with tests of its own that
+  it rejects a cost growing as the square of the input or its 1.7th power and lets a linear one through.
+
 ## 1.7.2
 
 - Models `newmean-pii-<size>` v1.1.0, as in 1.6.1. The first published release with `PiiVault`: 1.7.0 (below) and

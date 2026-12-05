@@ -43,7 +43,7 @@ body:
     attributes:
       label: Where, version and model size
       description: The demo fills this in when you open the form from it.
-      placeholder: "npm 1.7.2, medium / PyPI 1.7.2, small / pii.newmean.ai demo 1.7.2, medium"
+      placeholder: "npm 1.7.3, medium / PyPI 1.7.3, small / pii.newmean.ai demo 1.7.3, medium"
     validations:
       required: true
   - type: input
