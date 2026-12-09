@@ -2198,6 +2198,168 @@
         ". . . . . . . . . . . . . . . . Kim",
         ". . . . . . . . . . . . . . . . . . . .Kim Minsu"
       ]
+    },
+    {
+      "name": "the families of the 1.7.3 search (EQ5 of its standard), each as 1.7.2 masks it: a value inside another, values that overlap, a value next to itself, equal values after case, width and NFC, values at the first and the last character, placeholder-like text and an ordinary word, short and long values, scripts without spaces, values learned in the call",
+      "values": [
+        [
+          "PERSON",
+          "Aylin Duarte"
+        ],
+        [
+          "PERSON",
+          "Aylin Duarte Gutierrez"
+        ],
+        [
+          "PERSON",
+          "Minsu Kim"
+        ],
+        [
+          "PERSON",
+          "Kim Bruno"
+        ],
+        [
+          "EMAIL",
+          "lantern.766@mailbox.example"
+        ],
+        [
+          "PERSON",
+          "Moreno"
+        ],
+        [
+          "PERSON",
+          "José García"
+        ],
+        [
+          "PERSON",
+          "佐藤雄大"
+        ],
+        [
+          "PERSON",
+          "김연우"
+        ],
+        [
+          "PERSON",
+          "Al"
+        ],
+        [
+          "ID_NUMBER",
+          "KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3"
+        ],
+        [
+          "PERSON",
+          "illi"
+        ]
+      ],
+      "tags": [
+        "[PERSON_1]",
+        "[PERSON_2]",
+        "[PERSON_3]",
+        "[PERSON_4]",
+        "[EMAIL_1]",
+        "[PERSON_5]",
+        "[PERSON_6]",
+        "[PERSON_7]",
+        "[PERSON_8]",
+        "[PERSON_9]",
+        "[ID_NUMBER_1]",
+        "[PERSON_10]"
+      ],
+      "redact": [
+        {
+          "text": "Park Hana met Minsu Kim; Park Hana again, and Park Hana Duarte",
+          "found": [
+            [
+              "Park Hana",
+              "PERSON"
+            ]
+          ],
+          "want": "[PERSON_11] met [PERSON_3]; [PERSON_11] again, and [PERSON_11] Duarte"
+        }
+      ],
+      "entries": [
+        "Aylin Duarte",
+        "Aylin Duarte Gutierrez",
+        "Minsu Kim",
+        "Kim Bruno",
+        "lantern.766@mailbox.example",
+        "Moreno",
+        "José García",
+        "佐藤雄大",
+        "김연우",
+        "Al",
+        "KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3",
+        "illi",
+        "Park Hana"
+      ],
+      "hide": [
+        {
+          "text": "see Aylin Duarte Gutierrez and Aylin Duarte; Irene Aylin Duarte Gutierrez",
+          "want": "see [PERSON_2] and [PERSON_1]; Irene [PERSON_2]"
+        },
+        {
+          "text": "met Minsu Kim Bruno today",
+          "want": "met [PERSON_12] today"
+        },
+        {
+          "text": "Moreno, Moreno / Moreno MorenoMoreno 佐藤雄大佐藤雄大",
+          "want": "[PERSON_5], [PERSON_5] / [PERSON_5] MorenoMoreno [PERSON_7][PERSON_7]"
+        },
+        {
+          "text": "MINSU KIM, minsu kim, MORENO, moreno, Ｍｉｎｓｕ　Ｋｉｍ, José García, 김연우",
+          "want": "[PERSON_3], [PERSON_3], [PERSON_5], moreno, [PERSON_3], [PERSON_6], [PERSON_8]"
+        },
+        {
+          "text": "lantern.766@mailbox.example wrote to Moreno",
+          "want": "[EMAIL_1] wrote to [PERSON_5]"
+        },
+        {
+          "text": "see [PERSON_1] and [Moreno] in [MORENO_1], willing",
+          "want": "see [PERSON_1] and [[PERSON_5]] in [MORENO_1], willing"
+        },
+        {
+          "text": "Al wrote KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3 KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3",
+          "want": "Al wrote [ID_NUMBER_1] [ID_NUMBER_1]"
+        },
+        {
+          "text": "さんは佐藤雄大様 김연우님께 이김연우",
+          "want": "さんは[PERSON_7]様 [PERSON_8]님께 이김연우"
+        }
+      ],
+      "hide_escaped": [
+        {
+          "text": "see [PERSON_1] and [Moreno] in [MORENO_1], willing",
+          "want": "see ［PERSON_1] and [[PERSON_5]] in ［MORENO_1], willing"
+        }
+      ],
+      "hide_value": [
+        {
+          "value": {
+            "name": "Al",
+            "who": "Moreno",
+            "ids": [
+              "KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3",
+              "Al Moreno",
+              "Park Hana"
+            ]
+          },
+          "want": {
+            "name": "[PERSON_9]",
+            "who": "[PERSON_5]",
+            "ids": [
+              "[ID_NUMBER_1]",
+              "Al [PERSON_5]",
+              "[PERSON_11]"
+            ]
+          }
+        }
+      ],
+      "restore": [
+        {
+          "text": "[PERSON_1] [PERSON_2] [PERSON_3] [PERSON_4] [EMAIL_1] [PERSON_5] [PERSON_6] [PERSON_7] [PERSON_8] [PERSON_9] [ID_NUMBER_1] [PERSON_10] [PERSON_11] [PERSON_12] [PERSON_99]",
+          "want": "Aylin Duarte Aylin Duarte Gutierrez Minsu Kim Kim Bruno lantern.766@mailbox.example Moreno José García 佐藤雄大 김연우 Al KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3KaLo7MiNu3 illi Park Hana Minsu Kim Bruno [PERSON_99]"
+        }
+      ]
     }
   ]
 }

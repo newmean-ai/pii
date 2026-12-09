@@ -10,6 +10,8 @@ English | [한국어](README.ko.md) | [繁體中文](README.zh-Hant.md)
 - Runs in WebAssembly: the SDK's own built-in engine (default, about 13 KB) or onnxruntime-web
 - Free for any use, including commercial use
 - The same models for Python, iOS, Android and Flutter ([Install](#install))
+- Integrations: the Vercel AI SDK, LangChain and LangChain.js, the LiteLLM proxy, Presidio and Langfuse
+  ([Questions](#questions))
 
 ```bash
 npm install @newmean-ai/pii
@@ -31,8 +33,8 @@ See [js/README.md](js/README.md) for the full API.
 |---|---|---|
 | Browser, Node.js | [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii) | `npm install @newmean-ai/pii` |
 | Python 3.9+ | [`newmean-pii`](https://pypi.org/project/newmean-pii/) | `pip install newmean-pii` |
-| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | add `https://github.com/newmean-ai/pii`, from `1.7.2` |
-| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.2")` |
+| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | add `https://github.com/newmean-ai/pii`, from `1.7.3` |
+| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.3")` |
 | Flutter, Dart | [`newmean_pii`](https://pub.dev/packages/newmean_pii) | `flutter pub add newmean_pii` |
 | Rust | [`newmean-pii`](https://crates.io/crates/newmean-pii) | `cargo add newmean-pii` |
 
@@ -88,6 +90,70 @@ instead of 6.2% and masks 12.3% of PII-free cells instead of 9.6% (all sizes und
 model call per such cell (about twice the time of table mode). Every package has table mode (Swift, Kotlin and Dart: `detectTable`,
 `redactTable`; C: `pii_detect_table`).
 
+## Questions
+
+### How do I mask PII before a prompt reaches OpenAI or Anthropic?
+
+Add a middleware: the Vercel AI SDK middleware or the LangChain.js agent middleware in JavaScript, or a detector for
+LangChain's `PIIMiddleware` in Python. In your app, it masks what the detector finds in the messages of the roles it is
+set to. The guardrail of a LiteLLM proxy masks in the proxy, after the text has reached it, for every app behind it. You
+can also call `redact` on any text yourself.
+
+```ts
+import { generateText, wrapLanguageModel } from "ai";
+import { openai } from "@ai-sdk/openai";
+import { piiMiddleware } from "@newmean-ai/pii/ai-sdk";
+
+const model = wrapLanguageModel({ model: openai("gpt-6.1"), middleware: piiMiddleware() });
+await generateText({ model, prompt: "Call Kim Minsu on 010-1234-5678" });
+// the provider receives "Call [PERSON] on [PHONE]"
+```
+
+Guides: [Vercel AI SDK](js/README.md#vercel-ai-sdk) · [LangChain.js](js/README.md#langchainjs) ·
+[Python: LangChain, LiteLLM, Presidio, Langfuse](python/README.md#integrations)
+
+### Can the real values come back in the model's answer?
+
+Yes, with a vault (since 1.7.2, in all six packages). Within one vault, a value keeps its numbered placeholder such as
+`[PERSON_1]`, and the vault keeps the map in your app. The Vercel AI SDK, LangChain and LangChain.js middlewares restore
+this call's placeholders, as the model wrote them, in the answer text and in the string values of the JSON arguments of
+the tools you name; other tools get the placeholders, and tokens streamed through LangChain.js callbacks show the
+placeholders. [How it works, and its limits](js/README.md#putting-the-values-back-vault).
+
+### Does the text leave the browser or the device?
+
+Detection runs in your own process: in a web page or Node.js through WebAssembly, and in Python, iOS, Android, Flutter
+and Rust through a small C engine. What your app then sends on is the masked text, with anything the model missed.
+Model and tokenizer files can be downloaded from Hugging Face and cached, or bundled with the app; the engines are parts
+of the package, loaded on first use. The npm package checks the files' SHA-256 when `verify` is on (the default) and
+Web Crypto is available. The demo sends usage measurements, never the text: [try it in the browser](https://pii.newmean.ai).
+
+### How is it different from Presidio?
+
+[Presidio](https://presidio.dataprivacystack.org/) is a Python framework that combines recognizers (named entity
+recognition, regular expressions, rules and checksums) and installs as Python packages or Docker services. With
+newmean-pii you choose one of four model sizes (2.6 to 15.5 MB), with an optional pattern layer, and it runs in a web
+page and in a mobile app as well as on a server. The two also work together: `newmean_pii.presidio` adds the model to Presidio as a
+recognizer, one per language ([guide](python/README.md#integrations)). Presidio is not in our results table.
+
+### How accurate is it?
+
+On four external datasets that none of our models was trained on, newmean-pii-medium (the default) leaves 11.5% (KDPII,
+Korean), 6.3% (OpenPII, 30 languages), 7.7% (Nemotron-PII, English) and 21.5% (Gretel finance) of the PII characters
+unmasked, model only. Every size, label and language: [Results](#results) and
+[pii.newmean.ai/results](https://pii.newmean.ai/results/). No detector finds everything: use it to lower what is sent,
+not as a guarantee of anonymity.
+
+### What does it find, and in which languages?
+
+`PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH` and `SECRET`,
+plus `PERSON_L2` and `URL_L2` for indirect identifiers, in 54 languages. It reads chats, forms, e-mails, logs, JSON and
+tables (CSV, TSV).
+
+### Can I use it in a commercial product?
+
+Yes. The SDK code and the model weights are licensed under Apache-2.0 ([License](#license)).
+
 ## Links
 
 - Models on Hugging Face: [newmean-pii-nano](https://huggingface.co/newmean-ai/pii-nano) ·
@@ -130,6 +196,9 @@ the 11.3 MB model takes about 26 ms for a 40-token message. With SDK 1.2 (the Py
 models in this table stays within 0.04 points, because the SDK changes only texts with emoji or keycaps.
 
 Per label, format and language, for each size (SDK defaults, public test; miss %): [docs/results](docs/results/models-v1.1-public-test.md).
+Misses and over-masking of each size per language and per label, on the public test and the four external datasets
+(model only): [docs/results](docs/results/models-v1.1-by-language-label.md), and as sortable tables at
+[pii.newmean.ai/results](https://pii.newmean.ai/results/).
 
 | label | PII characters | large | medium | small | nano |
 |---|---|---|---|---|---|
@@ -261,7 +330,7 @@ finished message, so a token callback still sees placeholders. *Agents:* the AI 
 left them as they were); Python gains `mask_documents` for retrieved documents; examples for an agent with a CRM tool
 (`js/examples`, `python/examples`) and for PDF text. *Results:* misses per label, format and language for each size
 ([docs/results](docs/results/models-v1.1-public-test.md)), and a form to [report a miss](https://github.com/newmean-ai/pii/issues/new?template=missed-pii.yml).
-Asked for in the comments on our LinkedIn post; the vault went through several rounds of review by an outside model
+Asked for in [issue #2](https://github.com/newmean-ai/pii/issues/2) and in the comments on our LinkedIn post; the vault went through several rounds of review by an outside model
 before release.
 
 What 1.7.2 changes. SDK 1.7.2, same v1.1 models, is the first release with the vault: 1.7.0 and 1.7.1 were prepared
@@ -289,17 +358,19 @@ message's `name`; restore an agent's structured response; and fail a call they c
 a vault the npm middlewares accept only the tag mode and throw for other masking options, as Python does. The
 LangChain integrations now need langchain 1.4.0 or later in Python, and langchain 1.5.1 or later with `@langchain/core`
 1.2.1 or later in LangChain.js (1.6 took 1.0 or later); the package READMEs say why. These floors, and the ids and keys a trace keeps or reads (above),
-change what 1.6.1 promised; the maintainer approved them. Large data with thousands of known
-values takes seconds per call (with 2,000 known values, about 2 s for 181 KB of JSON rows in npm and in Python); a
-faster search is planned for 1.7.3. Details: [js/README.md](js/README.md#putting-the-values-back-vault),
-[python/README.md](python/README.md#integrations).
+change what 1.6.1 promised; the maintainer approved them. In 1.7.2, large data with thousands of known
+values took seconds per call (with 2,000 known values, about 2 s for 181 KB of JSON rows in npm and in Python). Since
+1.7.3, with 2,000 known values held in the vault before the call, every call on 1 MiB of text or data took at most
+0.79 s in npm and 1.21 s in Python (vault work only, no model; an Apple M5 Pro). Details:
+[js/README.md](js/README.md#putting-the-values-back-vault), [python/README.md](python/README.md#integrations).
 
 x86-64 ([issue #3](https://github.com/newmean-ai/pii/issues/3)). The native core of the Python, Swift, Android, Flutter
 and Rust packages gains an 8-wide AVX2 matrix kernel, chosen once per process where the CPU has AVX2 (`avx2`, else
 `sse`). Its logits equal the SSE kernel's bit for bit, so every span stays the same; `NEWMEAN_PII_KERNEL=avx2+fma` opts
 in to fused multiply-add (logits equal to the arm64 default). Builds made with MSVC (the Windows wheels) keep the scalar
-kernel. One thread on an AMD EPYC 9V74 takes about 13 ms for a short text with nano and 19 ms with medium, against 23 ms
-and 35 ms with `sse`. The Python README now says what each `info()["build"]` value means and how to build from source
+kernel. With the 1.7.2 wheel on one thread of an Intel Core i7-8700B (AVX2 and FMA, no AVX-512; a GitHub Actions
+`macos-15-intel` runner, 2026-11-26), one text of 2,978 characters (1,264 tokens) takes 1.14 s with `sse`, 0.54 s with
+`avx2` and 0.34 s with `avx2+fma` with nano, and 1.65, 0.83 and 0.54 s with medium. The Python README now says what each `info()["build"]` value means and how to build from source
 with fused multiply-add for x86-64 CPUs with AVX2 and FMA3 (`CFLAGS="-march=x86-64-v3 -DPII_FMA"`)
 ([python/README.md](python/README.md#api)).
 
@@ -311,6 +382,28 @@ read-only or full disk, or a `--cache-dir` that names a file) now fails. Loading
 [pull request #4](https://github.com/newmean-ai/pii/pull/4) by @kyleoliver-gnomai
 ([python/README.md](python/README.md#offline-use)). In the Python tests, `test_info` now compares the model's local path
 with the platform's separator; it failed on Windows in the contributor's run.
+
+What 1.7.3 changes. SDK 1.7.3, same v1.1 models and the same spans. The npm and Python middlewares search all known
+values of a vault in one pass over a text (Python in its C extension). For the same vault, settings and input they
+return, send and restore what 1.7.2 did, byte for byte; only the time changes (the figures are above). The one
+exception: JSON data nested deeper than 1.7.2 could walk (about 3,000 levels in npm, 1,500 in Python), which it
+refused to send, is masked and sent. The middlewares keep the detector's results for the texts of the last call and
+for at most 256 other texts, so a call that adds one text to a long conversation runs the detector once. Google
+`labels` and Bedrock `requestMetadata` take placeholders without brackets (`person_1`), as those providers require, and
+`googleVertex` and `amazonBedrock` are read as the providers they are. The response format's name and the keys of a
+schema's examples stay as written, like tool names, and the READMEs now say so; Python no longer hides the title that
+langchain-openai sends as that name, which OpenAI refused. **Fixed: known values that 1.7.2 could send.** In two
+places 1.7.2 sent a value the vault holds although the README said it would be hidden or the call would fail: (1) a
+chat model's own request fields that langchain-google-genai and langchain-aws put into the request outside the fields
+the middleware read (Python: ChatGoogleGenerativeAI `labels`, `safety_settings`, `stop`, `response_mime_type`,
+`response_modalities`; ChatBedrockConverse `request_metadata`, `additional_model_request_fields`,
+`additional_model_response_field_paths`, `system`, `stop_sequences`; LangChain.js: ChatGoogleGenerativeAI
+`safetySettings`); (2) in npm and Python, the strings of a JSON-schema keyword the masker did not know (`x-note`, an
+application's own `note`) in tool schemas and response formats. 1.7.3 hides these values, or fails the call where it
+cannot follow the field into the request. We found both in our own tests before this release. If your app puts
+personal information in these fields, upgrade. The four native packages change only their version. From 1.7.3 on, the public commit credits a contributor's commit with a `Co-authored-by` line (asked on
+[pull request #1](https://github.com/newmean-ai/pii/pull/1)); the two contributors of 1.7.2, @Mramaran and
+@kyleoliver-gnomai, are credited above and in the 1.7.2 release notes.
 
 ## Repository layout
 
@@ -329,6 +422,12 @@ with the platform's separator; it failed on Windows in the contributor's run.
 | [`tools/data-request/`](tools/data-request) | how to request the training data (research free, commercial by inquiry) |
 | [`training/`](training) | training, export and evaluation code (the data generator is not included) |
 | [`release/`](release) | newmean-pii-dataset (public test) card |
+
+## How this project is maintained
+
+Since 1.7.0, AI agents do more than 90% of the work in this repository: code, tests, documentation, and replies on
+issues and pull requests. The maintainer decides what to build, approves the scope of each release, and publishes it. A
+reply that an AI agent writes on an issue or pull request says so in its first line.
 
 ## License
 

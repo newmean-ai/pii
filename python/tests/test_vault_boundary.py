@@ -619,8 +619,17 @@ _NO_KWARGS_FRAME = ("tool_calls", "function_call")
 # ls_structured_output_format are refused by the framework there, and "stop" is a parameter of its own), and the
 # identifier names that stand at an authorized path one level below one of them (response_format.type,
 # function_call.name, prompt.id): left out of the depth-1 plant
-_CARRIED_FIELDS = sorted(set(_lc._SETTINGS_FIELDS) - {"input", "ls_structured_output_format", "stop"})
-_AT_DEPTH_1 = {"response_format": ("type",), "function_call": ("name",), "prompt": ("id",)}
+# (a field that is itself a JSON schema is read as a schema, and logit_bias maps token ids to biases, any key; other
+# tests cover both)
+_CARRIED_FIELDS = sorted(
+    set(_lc._SETTINGS_FIELDS) - {"input", "ls_structured_output_format", "stop", "logit_bias"}
+    - {p[0] for p in _lc._SETTINGS_PATHS["schemas"] if len(p) == 1}
+)
+# the names a provider defines one level below its field (_SETTINGS_PATHS)
+_AT_DEPTH_1 = {
+    "response_format": ("type",), "function_call": ("name",), "prompt": ("id",), "container": ("id",), "conversation": ("id",),
+    "tool_choice": ("type", "name", "server_label"),
+}
 # (id, messages(), settings() or None): the held ID planted where it is not LangChain's or a provider's
 IDENTIFIER_PLANTS: List[Tuple[str, Callable[[], List[BaseMessage]], Optional[Callable[[], Dict[str, Any]]]]] = [
     ("tool-call-args", lambda: [asked(), calling(plant_all(ID)), answered("ok")], None),

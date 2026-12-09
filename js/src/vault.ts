@@ -200,9 +200,25 @@ const NUMBER_CHAR = /^\p{N}$/u;
 const isNumber = (c: string) => NUMBER_CHAR.test(c);
 
 const firstChar = (s: string) => String.fromCodePoint(s.codePointAt(0)!);
-const lastChar = (s: string) => Array.from(s.slice(-2)).pop()!;
-const charBefore = (text: string, i: number) => (i <= 0 ? "" : Array.from(text.slice(Math.max(0, i - 2), i)).pop()!);
-const charAt = (text: string, i: number) => (i >= text.length ? "" : firstChar(text.slice(i)));
+/** The last character of s.slice(Math.max(0, end - 2), end): a surrogate pair as one, a lone surrogate as it is,
+ *  undefined when that is empty. What Array.from(s.slice(Math.max(0, end - 2), end)).pop() gives, without the array
+ *  and the slice (B5 (e)). */
+const endingAt = (s: string, end: number): string => {
+  const from = Math.max(0, end - 2);
+  const to = Math.min(end, s.length);
+  if (from >= to) return undefined as unknown as string;
+  if (to - from === 2) {
+    const high = s.charCodeAt(from);
+    const low = s.charCodeAt(from + 1);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) return s.slice(from, to);
+  }
+  return s.charAt(to - 1);
+};
+const lastChar = (s: string) => endingAt(s, s.length);
+const charBefore = (text: string, i: number) => (i <= 0 ? "" : endingAt(text, i));
+// (firstChar(text.slice(i)) without the slice where i is a place in the text)
+const charAt = (text: string, i: number) =>
+  i >= text.length ? "" : i < 0 ? firstChar(text.slice(i)) : String.fromCodePoint(text.codePointAt(i)!);
 
 /** A precomposed Hangul syllable (U+AC00 to U+D7A3). */
 const syllable = (c: string) => {
@@ -470,7 +486,10 @@ const endIn = (map: Int32Array, i: number): number => {
   }
   return map[lo];
 };
-const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+// (a string all ASCII is lowered by toLowerCase, which then changes A to Z only, in one step: no piece per run of
+// capitals, B5 (e); any other string run by run, so that no other character changes)
+const NOT_ASCII = /[^\u0000-\u007f]/;
+const asciiLower = (s: string) => (NOT_ASCII.test(s) ? s.replace(/[A-Z]+/g, (m) => m.toLowerCase()) : s.toLowerCase());
 /** A value of two or more words: runs of word characters with white space between them. */
 const twoWords = (v: string) => v.split(new RegExp(SPACE)).filter((w) => Array.from(w).some(isWord)).length >= 2;
 /** How many characters of `v` (from its start) are matched in any ASCII case: all of an e-mail address, a user name and a
@@ -497,22 +516,10 @@ interface Known {
   /** `read` in capitals, in each spelling that is another one (`capitals`: each way a language writes them). */
   uppers: string[];
   /** The spellings of `uppers` that `find` searches for: not one the caseless search finds already (the ASCII capitals
-   *  of a value that matches in any ASCII case), each with the first character of it that is not ASCII ("" when it is
-   *  all ASCII), which a text holding it must hold (the D4 time bound of the 1.7.1 release: a text without "İ" is not
-   *  searched for "EMİNE"). */
-  scan: { text: string; need: string }[];
+   *  of a value that matches in any ASCII case). */
+  scan: string[];
   findable: boolean;
 }
-/** Whether every character of `s` is ASCII. */
-const allAscii = (s: string): boolean => {
-  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 0x7f) return false;
-  return true;
-};
-/** The first character of `s` that is not ASCII, or "" (what a text must hold for `s` to stand in it). */
-const firstWide = (s: string): string => {
-  for (const c of s) if (c.charCodeAt(0) > 0x7f) return c;
-  return "";
-};
 const SHARP_S = String.fromCharCode(0xdf);
 const CAPITAL_SHARP_S = String.fromCharCode(0x1e9e); // a capital that German may write for "ß"
 /** The spellings of a value (as the vault reads it) in capitals that `find` also matches, each way a language writes
@@ -537,7 +544,7 @@ const knownOf = (e: VaultEntry): Known => {
   const uppers = capitals(read);
   // (a spelling the caseless search finds at the same place, with the same length, gives the same hit)
   const covered = (u: string) => caseless === read.length && u.length === read.length && asciiLower(u) === lower;
-  const scan = uppers.filter((u) => !covered(u)).map((u) => ({ text: u, need: firstWide(u) }));
+  const scan = uppers.filter((u) => !covered(u));
   return { entry: e, read, caseless, lower, uppers, scan, findable: findable(read) };
 };
 /** Whether `s` (a reading) is the known value `k` in a spelling the vault matches. */
@@ -640,6 +647,17 @@ const linesAt = (plain: string, lines: readonly string[], from: number): number 
   return end;
 };
 const commaless = (plain: string) => plain.split(", ").join(" ");
+/** Whether `read` has at most `n` characters that are neither white space nor a comma: the white-space reading of it in
+ *  lower case and without ", " keeps every one of those, so a key of `bySpelling` (at most the longest value long) can be
+ *  that only then (B5 (e): a long text is not read so for nothing). Stops counting past `n`. */
+const keptAtMost = (read: string, n: number): boolean => {
+  let k = 0;
+  for (let i = 0; i < read.length; i++) {
+    const c = read.charCodeAt(i);
+    if (c !== 44 && !isSpaceCode(c) && ++k > n) return false;
+  }
+  return true;
+};
 /** How many of `sorted` are less than `x`. */
 const below = (sorted: readonly number[], x: number): number => {
   let lo = 0;
@@ -666,22 +684,36 @@ class Hay {
     return starts.has(at);
   }
 
+  /** The text with every ", " as " " (made once), and where each space that was ", " is in it. */
+  joinedText(): { text: string; commas: number[] } {
+    if (!this.joined) {
+      const parts = this.text.split(", ");
+      const commas: number[] = []; // where each space that was ", " is in the joined text
+      let at = -1;
+      for (let k = 0; k < parts.length - 1; k++) commas.push((at += parts[k].length + 1));
+      this.joined = { text: parts.join(" "), commas };
+    }
+    return this.joined;
+  }
+
   /** [start, end] of every place where `lines` stand one after another in the text, as `linesAt` reads them (between two
    *  lines a space, or a comma and a space), in time linear in the text and the lines. Where no line ends with a comma,
    *  each line stands where the lines joined by " " do in the text with every ", " as " ", unless a space inside a line
    *  was a comma and a space there: only the spaces between lines may be either. A long value that repeats itself is
-   *  then found in one pass, and only a place whose part of the text has a comma and a space looks at them. `first`:
-   *  where the first line first starts in the text. */
-  places(lines: readonly string[], first: number): [number, number][] {
+   *  then found in one pass, and only a place whose part of the text has a comma and a space looks at them. `starts`:
+   *  every place where the first line starts in the text (the search index gives them, in order); `joinedStarts`, for a
+   *  value of several lines where no line ends with a comma: every place where the lines joined by " " start in the
+   *  joined text (`joinedText`). */
+  places(lines: readonly string[], starts: readonly number[], joinedStarts?: readonly number[]): [number, number][] {
     const text = this.text;
     const out: [number, number][] = [];
     if (lines.length === 1) {
-      for (const i of occurrences(text, lines[0], first)) out.push([i, i + lines[0].length]);
+      for (const i of starts) out.push([i, i + lines[0].length]);
       return out;
     }
     if (lines.some((line) => line.endsWith(","))) {
       // (a line that ends with a comma takes the comma of a comma and a space: line by line, as `linesAt`)
-      for (const i of occurrences(text, lines[0], first)) {
+      for (const i of starts) {
         let end = i + lines[0].length;
         for (let k = 1; end >= 0 && k < lines.length; k++) {
           const next = text.startsWith(", ", end) ? end + 2 : text[end] === " " ? end + 1 : -1;
@@ -691,20 +723,13 @@ class Hay {
       }
       return out;
     }
-    if (!this.joined) {
-      const parts = text.split(", ");
-      const commas: number[] = []; // where each space that was ", " is in the joined text
-      let at = -1;
-      for (let k = 0; k < parts.length - 1; k++) commas.push((at += parts[k].length + 1));
-      this.joined = { text: parts.join(" "), commas };
-    }
-    const { text: joined, commas } = this.joined;
+    const { commas } = this.joinedText();
     const value = lines.join(" ");
     const between = new Set<number>(); // where the spaces between two lines are in value
     let at = -1;
     for (let k = 0; k < lines.length - 1; k++) between.add((at += lines[k].length + 1));
     const m = value.length;
-    for (const j of occurrences(joined, value)) {
+    for (const j of joinedStarts ?? []) {
       const lo = below(commas, j);
       const hi = below(commas, j + m);
       let ok = true;
@@ -716,21 +741,240 @@ class Hay {
   }
 }
 
+/** How deep a spelling goes into a `Trie`: a longer one stops there and is confirmed where its first units stand (the
+ *  same length as `SHORT_NEEDLE`, below which a value is compared again at each place). */
+const TRIE_DEPTH = SHORT_NEEDLE;
+/** The first code units a `Trie` keeps in an array at its root (Latin-1, where every spelling of ASCII lower case
+ *  starts); a spelling that starts with a higher unit has its first child in the table, under the root (node 0). Until
+ *  the first rc of 1.7.3 the root held an array of all 65,536 units: 256 KiB per trie, up to three per vault, and a test
+ *  suite that makes a new vault for each of 224,324 tests (vault-corpus) ran 4.5 times as long as on 1.7.2. */
+const ROOT_UNITS = 256;
+let failNext: string | undefined;
+/** For the tests of EQ8 only (the package does not export it): the next walk of a search index throws `why`, so that a
+ *  test can show that a call whose search fails sends nothing. */
+export const failNextSearch = (why: string): void => {
+  failNext = why;
+};
+
+/** The search index of a vault for one kind of text (since 1.7.3): every spelling `find` searches for in that kind of
+ *  text, in one trie by UTF-16 unit, so that a text is searched once for all of them. `add` puts a spelling in, in time
+ *  linear in its length (values learned during a call are added as they come; nothing is built again); `places` walks
+ *  a text once, from each of its places down the trie while the units match, and gives every place where each spelling
+ *  occurs in it, overlapping places too: what `occurrences` gives for that spelling alone. A spelling longer than
+ *  TRIE_DEPTH stops at that depth; the places where its first TRIE_DEPTH units stand are confirmed with `startsWith`, or,
+ *  when they are so many that this would cost more than the text is long, by one `occurrences` pass over the text (the
+ *  period rule that keeps a long value that repeats itself linear). */
+class Trie {
+  /** The children of the root by code unit below ROOT_UNITS (0: none; the root is never a child), made with the first
+   *  spelling; a child of the root by a higher unit is in the table, under node 0 (`high` says whether there is one). */
+  private root?: Int32Array;
+  private high = false;
+  /** The other children: an open-addressing table of (node, code unit) -> child, keyed in `keyNode` (-1: free). */
+  private keyNode = new Int32Array(64).fill(-1);
+  private keyUnit = new Int32Array(64);
+  private child = new Int32Array(64);
+  private used = 0;
+  private nodes = 1;
+  /** node -> 1 when spellings end there (`ends`), 2 when long spellings stop there (`longs`), or both */
+  private marks = new Uint8Array(64);
+  /** node -> the code unit of its only child (-1: no child, -2: more than one), and that child: most nodes below the
+   *  first units have one child, which `places` then takes without the table (the same child the table holds) */
+  private only = new Int32Array(64).fill(-1);
+  private onlyChild = new Int32Array(64);
+  private readonly ends = new Map<number, number[]>();
+  private readonly longs = new Map<number, number[]>();
+  /** spelling id -> its text */
+  readonly spellings: string[] = [];
+
+  get size(): number {
+    return this.spellings.length;
+  }
+
+  private slot(node: number, unit: number): number {
+    const mask = this.keyNode.length - 1;
+    let h = (Math.imul(node, 0x9e3779b1) ^ Math.imul(unit, 0x85ebca6b)) & mask;
+    for (;;) {
+      const k = this.keyNode[h];
+      if (k === -1 || (k === node && this.keyUnit[h] === unit)) return h;
+      h = (h + 1) & mask;
+    }
+  }
+
+  private grow(): void {
+    const { keyNode, keyUnit, child } = this;
+    this.keyNode = new Int32Array(keyNode.length * 2).fill(-1);
+    this.keyUnit = new Int32Array(keyNode.length * 2);
+    this.child = new Int32Array(keyNode.length * 2);
+    for (let i = 0; i < keyNode.length; i++) {
+      if (keyNode[i] === -1) continue;
+      const h = this.slot(keyNode[i], keyUnit[i]);
+      this.keyNode[h] = keyNode[i];
+      this.keyUnit[h] = keyUnit[i];
+      this.child[h] = child[i];
+    }
+  }
+
+  /** Room in the arrays by node for every node made so far (a new node has no mark and no child). */
+  private fit(): void {
+    if (this.nodes <= this.marks.length) return;
+    const size = Math.max(this.nodes, 2 * this.marks.length);
+    const marks = new Uint8Array(size);
+    marks.set(this.marks);
+    this.marks = marks;
+    const only = new Int32Array(size).fill(-1);
+    only.set(this.only);
+    this.only = only;
+    const onlyChild = new Int32Array(size);
+    onlyChild.set(this.onlyChild);
+    this.onlyChild = onlyChild;
+  }
+
+  /** Puts `s` (not empty) in; its id, which `places` reports. */
+  add(s: string): number {
+    const id = this.spellings.length;
+    this.spellings.push(s);
+    this.root ??= new Int32Array(ROOT_UNITS);
+    let n = 0;
+    const depth = Math.min(s.length, TRIE_DEPTH);
+    for (let i = 0; i < depth; i++) {
+      const c = s.charCodeAt(i);
+      if (n === 0 && c < ROOT_UNITS) {
+        if (this.root[c] === 0) this.root[c] = this.nodes++;
+        n = this.root[c];
+        continue;
+      }
+      if (n === 0) this.high = true;
+      let h = this.slot(n, c);
+      if (this.keyNode[h] === -1) {
+        if (2 * (this.used + 1) > this.keyNode.length) {
+          this.grow();
+          h = this.slot(n, c);
+        }
+        this.keyNode[h] = n;
+        this.keyUnit[h] = c;
+        this.child[h] = this.nodes++;
+        this.used++;
+        this.fit();
+        // (the root's children are not read through `only`: `places` takes the first unit from the root or the table)
+        if (n !== 0) {
+          const o = this.only[n];
+          if (o === -1) {
+            this.only[n] = c;
+            this.onlyChild[n] = this.child[h];
+          } else if (o !== c) this.only[n] = -2;
+        }
+      }
+      n = this.child[h];
+    }
+    this.fit();
+    const long = s.length > TRIE_DEPTH;
+    const list = long ? this.longs : this.ends;
+    const at = list.get(n);
+    if (at) at.push(id);
+    else list.set(n, [id]);
+    this.marks[n] |= long ? 2 : 1;
+    return id;
+  }
+
+  /** Every place of `text` where each spelling starts, by id, each list in order. */
+  places(text: string): Map<number, number[]> {
+    if (failNext !== undefined) {
+      const why = failNext;
+      failNext = undefined;
+      throw new Error(`[@newmean-ai/pii] ${why}`);
+    }
+    const out = new Map<number, number[]>();
+    const root = this.root;
+    if (root === undefined) return out;
+    const { keyNode, keyUnit, child, marks, ends, longs, only, onlyChild, high } = this;
+    const mask = keyNode.length - 1;
+    /** The child of `node` by `unit` in the table (0: none). */
+    const inTable = (node: number, unit: number): number => {
+      let h = (Math.imul(node, 0x9e3779b1) ^ Math.imul(unit, 0x85ebca6b)) & mask;
+      for (;;) {
+        const k = keyNode[h];
+        if (k === -1) return 0;
+        if (k === node && keyUnit[h] === unit) return child[h];
+        h = (h + 1) & mask;
+      }
+    };
+    const put = (to: Map<number, number[]>, id: number, i: number) => {
+      const at = to.get(id);
+      if (at) at.push(i);
+      else to.set(id, [i]);
+    };
+    let long: Map<number, number[]> | undefined; // long spelling -> places where its first units stand
+    const n = text.length;
+    for (let i = 0; i < n; i++) {
+      const first = text.charCodeAt(i);
+      let node = first < ROOT_UNITS ? root[first] : high ? inTable(0, first) : 0;
+      let j = i + 1;
+      while (node !== 0) {
+        const mark = marks[node];
+        if (mark !== 0) {
+          if (mark & 1) for (const id of ends.get(node)!) put(out, id, i);
+          if (mark & 2) for (const id of longs.get(node)!) put((long ??= new Map()), id, i);
+        }
+        if (j >= n) break;
+        const unit = text.charCodeAt(j++);
+        const o = only[node];
+        let next = 0;
+        if (o >= 0) {
+          if (o === unit) next = onlyChild[node];
+        } else if (o === -2) {
+          let h = (Math.imul(node, 0x9e3779b1) ^ Math.imul(unit, 0x85ebca6b)) & mask;
+          for (;;) {
+            const k = keyNode[h];
+            if (k === -1) break;
+            if (k === node && keyUnit[h] === unit) {
+              next = child[h];
+              break;
+            }
+            h = (h + 1) & mask;
+          }
+        }
+        node = next;
+      }
+    }
+    if (long) {
+      for (const [id, at] of long) {
+        const s = this.spellings[id];
+        // (one pass over the text when confirming each place would cost more: the same places)
+        const found = at.length * (s.length - TRIE_DEPTH) > n ? occurrences(text, s) : at.filter((i) => text.startsWith(s, i));
+        if (found.length > 0) out.set(id, found);
+      }
+    }
+    return out;
+  }
+}
+
 /** `text` with every run of white space as one space, and where each of its characters starts in `text`. */
 const spaceReading = (text: string): { text: string; map?: Int32Array } => {
-  let out = "";
-  const map = new Int32Array(text.length + 1); // (a reading is never longer than its text)
+  // (each run of white space found by its code units, as SPACES matches them, with no match object per run; the map
+  // made at the first run that changes, and the reading joined once from its pieces: B5 (e) of the 1.7.3 standard)
+  const len = text.length;
+  let map: Int32Array | undefined;
+  const pieces: string[] = [];
   let n = 0;
   let from = 0;
-  for (const m of text.matchAll(SPACES)) {
-    if (m[0] === " ") continue;
-    for (let i = from; i <= m.index; i++) map[n++] = i;
-    out += `${text.slice(from, m.index)} `;
-    from = m.index + m[0].length;
+  let i = 0;
+  while (i < len) {
+    if (!isSpaceCode(text.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < len && isSpaceCode(text.charCodeAt(i))) i++;
+    if (i - start === 1 && text.charCodeAt(start) === 32) continue;
+    map ??= new Int32Array(len + 1); // (a reading is never longer than its text)
+    for (let j = from; j <= start; j++) map[n++] = j;
+    pieces.push(text.slice(from, start), " ");
+    from = i;
   }
-  if (from === 0) return { text };
-  for (let i = from; i <= text.length; i++) map[n++] = i;
-  return { text: out + text.slice(from), map: map.subarray(0, n) };
+  if (map === undefined) return { text };
+  for (let j = from; j <= len; j++) map[n++] = j;
+  pieces.push(text.slice(from));
+  return { text: pieces.join(""), map: map.subarray(0, n) };
 };
 // (a number as JSON writes one: no zero in front, so "04524", a postal code, is not the number 4524)
 const NUMBER_ONLY = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
@@ -782,6 +1026,12 @@ function atEdges(text: string, start: number, end: number, v: string, stamp = fa
  *  "1e-4524"). An exponent is a number: a value that is not one (an address, a phone number with spaces, "04524") is
  *  not joined to "<digit>e+" before it ("Unit+4E+12+Main+St" in a form field). A digit is any number character, as in
  *  a word. */
+/** Whether `joinedToNumber` can be true for the value `v` in any text: only when `v` starts or ends with a digit or is a
+ *  signed number (its first and last characters and its form are all it reads of `v`). A name is never joined. */
+export function canJoinNumber(v: string): boolean {
+  return isNumber(firstChar(v)) || isNumber(lastChar(v)) || SIGNED_NUMBER.test(v);
+}
+
 export function joinedToNumber(text: string, start: number, end: number, v: string): boolean {
   const first = firstChar(v);
   const last = lastChar(v);
@@ -835,11 +1085,37 @@ export const isRecord = (v: unknown): v is Record<string, unknown> => {
 /** A JSON copy of a replay record (strings as they are). */
 const copy = (v: unknown): unknown => (v === null || typeof v !== "object" ? (v === undefined ? null : v) : JSON.parse(JSON.stringify(v)));
 
+/** `value` with `f` applied to every string in it, through arrays and plain records (new ones; anything else stays), in
+ *  the order of the data, depth first. A walk with its own stack (since 1.7.3, G16: data nested deeper than the call
+ *  stack goes), the same as `x.map` and `Object.fromEntries` over each level: an array's holes stay holes. */
 const mapStrings = (value: unknown, f: (s: string) => string): unknown => {
   if (typeof value === "string") return f(value);
-  if (Array.isArray(value)) return value.map((v) => mapStrings(v, f));
-  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v, f)]));
-  return value;
+  if (!Array.isArray(value) && !isRecord(value)) return value;
+  type Frame = { array: boolean; from: unknown[]; keys?: string[]; out: unknown[]; i: number };
+  const open = (x: unknown[] | Record<string, unknown>): Frame => {
+    if (Array.isArray(x)) return { array: true, from: x, out: new Array(x.length), i: 0 };
+    const entries = Object.entries(x);
+    return { array: false, from: entries.map((e) => e[1]), keys: entries.map((e) => e[0]), out: new Array(entries.length), i: 0 };
+  };
+  const done = (fr: Frame): unknown => (fr.array ? fr.out : Object.fromEntries(fr.keys!.map((k, j) => [k, fr.out[j]])));
+  const stack: Frame[] = [open(value)];
+  for (;;) {
+    const fr = stack[stack.length - 1];
+    if (fr.i < fr.from.length) {
+      const i = fr.i++;
+      if (fr.array && !(i in fr.from)) continue; // (a hole stays a hole, as map leaves it)
+      const y = fr.from[i];
+      if (typeof y === "string") fr.out[i] = f(y);
+      else if (Array.isArray(y) || isRecord(y)) stack.push(open(y));
+      else fr.out[i] = y;
+      continue;
+    }
+    stack.pop();
+    const result = done(fr);
+    if (stack.length === 0) return result;
+    const parent = stack[stack.length - 1];
+    parent.out[parent.i - 1] = result;
+  }
 };
 
 /** `text` with `spans` (sorted, non-overlapping) replaced by the vault's placeholders, and the placeholders it put in.
@@ -879,7 +1155,20 @@ export function applyVault(
     }
     piece(start, s.end, s.label);
   }
-  return { text: out + gap(text.slice(last)), tags };
+  return { text: sequential(out + gap(text.slice(last))), tags };
+}
+
+/** `s` as one new string in one piece, the same characters. A text put together piece by piece (`out += ...`) is held
+ *  by V8 as a rope of its pieces, and `JSON.stringify` leaves its fast path, which writes data of any depth, for one
+ *  that recurses as deep as the data does when the value it writes holds such a rope anywhere: a request body with
+ *  data nested 8,000 deep beside a masked text then fails with "Maximum call stack size exceeded" in the provider's
+ *  client, where the same body with the unmasked text is written (1.7.3, B5 (b) through the real adapters: LangChain.js
+ *  and ChatAnthropic). Two halves joined give a string written in one piece in V8 and are the same text everywhere;
+ *  V8 holds a text shorter than 13 characters in one piece always (from 13 on, `a + b` gives a rope). */
+export function sequential(s: string): string {
+  if (s.length < 13) return s;
+  const half = s.length >> 1;
+  return [s.slice(0, half), s.slice(half)].join("");
 }
 
 /** One token of a JSON text: a string value, a number or a key. `value` is the decoded string, or the number as it
@@ -1014,8 +1303,11 @@ function readEscapes(text: string, short: boolean, whole: boolean, py = false): 
   let from = 0; // what is copied as it is starts here
   let i = 0;
   while (i < text.length) {
-    if (text[i] !== "\\") {
-      map[n++] = i++;
+    if (text.charCodeAt(i) !== 92) {
+      // (each character up to the next backslash as it is, at once)
+      let stop = text.indexOf("\\", i);
+      if (stop < 0) stop = text.length;
+      while (i < stop) map[n++] = i++;
       continue;
     }
     let end = i + 1;
@@ -1050,8 +1342,11 @@ function unescapeOnce(text: string, py = false): Reading | undefined {
   let from = 0;
   let i = 0;
   while (i < text.length) {
-    if (text[i] !== "\\") {
-      map[n++] = i++;
+    if (text.charCodeAt(i) !== 92) {
+      // (each character up to the next backslash as it is, at once)
+      let stop = text.indexOf("\\", i);
+      if (stop < 0) stop = text.length;
+      while (i < stop) map[n++] = i++;
       continue;
     }
     let end = i + 1;
@@ -1089,7 +1384,19 @@ function percentReading(text: string, plus: boolean): Reading | undefined {
   let n = 0;
   let from = 0;
   let i = 0;
+  let nextPercent = -1;
+  let nextPlus = -1;
   while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (code !== 37 && code !== 43) {
+      // (each character up to the next "%" or "+" as it is, at once; where each next one stands is looked up again
+      // only once it is passed, so that the text is read once)
+      if (nextPercent < i) nextPercent = text.indexOf("%", i) >>> 0;
+      if (nextPlus < i) nextPlus = text.indexOf("+", i) >>> 0;
+      const stop = Math.min(nextPercent, nextPlus, text.length);
+      while (i < stop) map[n++] = i++;
+      continue;
+    }
     const c = text[i];
     let read: string | undefined;
     let end = i + 1;
@@ -1221,7 +1528,14 @@ function readingsOf(text: string): Reading[] {
         const read = WIDE.test(r.text) ? narrow(r.text) : r.text;
         if (seen.has(read)) continue;
         seen.add(read);
-        const reading = { text: read, map: from ? r.map.map((at) => from.map[at]) : r.map };
+        const map = r.map;
+        if (from) {
+          // (places in the reading before taken to places in the text, by a loop: the same as map(at => from.map[at]),
+          // in place, as every step makes a map of its own that nothing else holds, B5 (e))
+          const before = from.map;
+          for (let k = 0; k < map.length; k++) map[k] = before[map[k]];
+        }
+        const reading = { text: read, map };
         out.push(reading);
         next.push(reading);
       }
@@ -1272,7 +1586,15 @@ export function escapedReadings(text: string, reach?: number): Reading[] {
     // all of it, "4.52400000000000000000e%2B03" for a known 4524; not past the part before or the next escapes)
     const from = numberStart(t, stepOver(t, core[0], reach, true), floor);
     const to = numberEnd(t, stepOver(t, core[1], reach, false), j + 1 < parts.length ? Math.max(core[1], parts[j + 1][0]) : t.length);
-    for (const r of readingsOf(t.slice(from, to))) out.push({ text: r.text, map: from === 0 ? r.map : r.map.map((at) => at + from), base: text, core });
+    for (const r of readingsOf(t.slice(from, to))) {
+      const map = r.map;
+      if (from !== 0) {
+        // (shifted to places in the text by a loop: the same as map(at => at + from), in place, as the readings of
+        // readingsOf are made for this call only, B5 (e))
+        for (let k = 0; k < map.length; k++) map[k] += from;
+      }
+      out.push({ text: r.text, map, base: text, core });
+    }
     floor = from;
     i = j + 1;
   }
@@ -1357,7 +1679,7 @@ export function applyVaultRanges(
     pos = Math.max(pos, r.b);
   }
   gap(text.length);
-  return { text: out, tags };
+  return { text: sequential(out), tags };
 }
 
 /** The tokens of `text` (keys, strings, numbers) when it is one JSON object or array; undefined for any other text
@@ -1376,7 +1698,7 @@ export function replaceJsonStrings(text: string, tokens: readonly { start: numbe
     out += text.slice(last, t.start) + (values[i] === t.value ? text.slice(t.start, t.end) : JSON.stringify(values[i]));
     last = t.end;
   });
-  return out + text.slice(last);
+  return sequential(out + text.slice(last));
 }
 
 /** JSON text with the vault's placeholders restored inside complete string values only: keys, numbers and everything
@@ -1443,6 +1765,80 @@ export function quoteNumbers<S extends { start: number; end: number }>(
   return { text: out + text.slice(last), found: found.map((s) => ({ ...s, start: s.start + before(s.start, true), end: s.end + before(s.end, false) })) };
 }
 
+/** A hit of `find` before the hits are sorted and merged; `age`: when its value was added. */
+type Hit = { start: number; end: number; label: string; value: string; age?: number };
+// The kinds of spelling in a vault's search index: a spelling of the reading that must match as it is written, a
+// caseless form, the first line of a white-space form that must match as it is written, and that of a folded form.
+const READ = 0;
+const LOWER = 1;
+const PLAIN = 2;
+const FOLDED = 3;
+/** The places of `at` (where `s` stands in another case, in order) where `s` stands in `text` as it is written: one by
+ *  one, or, when that would cost more than the text is long, by one pass over the text (the same places). */
+const confirm = (at: readonly number[], text: string, s: string): number[] => {
+  if (s.length <= SHORT_NEEDLE || at.length * s.length <= text.length) return at.filter((i) => text.startsWith(s, i));
+  const all = new Set(occurrences(text, s));
+  return at.filter((i) => all.has(i));
+};
+/** What `find` has read of one text at one version of a vault (the memo of section 2.3 of the 1.7.3 design): the
+ *  reading and its lower case, the places of the index's spellings in each kind of text, and the hits of each kind of
+ *  search (by `loose` and `variants`). Kept in memory only, for the last MEMO_MAX texts, and dropped by `clear()`. */
+interface Searched {
+  text: string;
+  version: number;
+  r: string;
+  rmap?: Int32Array;
+  lower?: string;
+  places?: Map<number, number[]>;
+  plain?: { text: string; map?: Int32Array };
+  plainLower?: string;
+  plainPlaces?: Map<number, number[]>;
+  hays?: Map<boolean, Hay>;
+  joined?: Map<boolean, Map<number, number[]>>;
+  hits: (Hit[] | undefined)[];
+}
+/** How many texts the memo of `find` keeps (the texts of one call are searched again and again: the rounds of
+ *  `redactWithVault`, the search with variants of the same text). */
+const MEMO_MAX = 8;
+/** How many characters the texts in the memo hold together at most (the last text is kept whatever its length): what
+ *  `find` reads of a long text is many times the text, so long texts are not kept after the next one, while the parts
+ *  of a text that its readings are made of are (B5 (e) of the 1.7.3 standard). A memo only saves work: what `find` gives
+ *  is the same whatever it keeps. The memo holds MEMO_SPAN times the newest text too: one call reads a text and its
+ *  variants in turn (a name of 1,600 values joined with "_" and "-" is three texts of some 27 Ki characters), and a memo
+ *  that cannot hold them all reads each of them again every time, so a bound that does not grow with the text would
+ *  make the time of some length jump (the doubling tests). */
+const MEMO_CHARS = 1 << 16;
+const MEMO_SPAN = 4;
+/** A text longer than this lets go of what its search made on the way to its hits (its lower case, the places of the
+ *  index's spellings, its white-space reading and those of that reading) once `find` has its answer: the hits of each
+ *  kind of search stay in the memo, and a kind not searched yet makes them again (`??=` in rawHits). Kept, they moved
+ *  the peak of a call (1 MiB of nested encodings with 2,000 values, LangChain.js: 38 MiB more than 1.7.2 with node
+ *  --expose-gc, from the first memo commit on; B5 (e) of the 1.7.3 standard, after the first rc). The bound is not
+ *  MEMO_CHARS: a text of some 200 Ki characters whose values overlap at nearly every place has places many times its
+ *  length, and walking it again for every kind of search makes the doubling tests jump at the bound; a text over
+ *  256 Ki characters pays at most one walk per kind of search. The bound was 512 Ki characters in the first 1.7.3
+ *  candidates: 512 KiB of nested encodings with 2,000 values (texts of 474,754 to 524,288 characters, the AI SDK)
+ *  then kept everything, and its call never fell to 1.7.2's lower memory (a median of 248 MiB against 214 MiB, five
+ *  runs or more each with node --expose-gc); at 256 Ki it does (213 MiB), with the same times in B4, the doubling
+ *  tests and the small inputs. */
+const LET_GO_CHARS = 1 << 18;
+let watchLetGo: ((length: number) => void) | undefined;
+/** For the tests only (the package does not export it): `fn` is told the length of each text whose search lets go of
+ *  what it made on the way; undefined stops it. */
+export const onLetGo = (fn: ((length: number) => void) | undefined): void => {
+  watchLetGo = fn;
+};
+const letGo = (read: Searched): void => {
+  watchLetGo?.(read.text.length);
+  read.lower = undefined;
+  read.places = undefined;
+  read.plain = undefined;
+  read.plainLower = undefined;
+  read.plainPlaces = undefined;
+  read.hays = undefined;
+  read.joined = undefined;
+};
+
 export function createVault(state: readonly VaultEntry[] | VaultState = []): Vault {
   const byValue = new Map<string, VaultEntry>();
   const byTag = new Map<string, VaultEntry>();
@@ -1453,7 +1849,7 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
   const byDate = new Map<string, VaultEntry>();
   // (`fold`: the lines are in ASCII lower case and match in any ASCII case; a value has its lines as it is read and,
   // when that is another spelling, its lines in capitals)
-  const spaced = new Map<string, { entry: VaultEntry; lines: string[]; fold: boolean; findable: boolean; need: string }[]>();
+  const spaced = new Map<string, { entry: VaultEntry; lines: string[]; fold: boolean; findable: boolean }[]>();
   // the values with white space by their lines as one line without commas, in ASCII lower case (for `whole`), and when
   // each value was added
   const bySpelling = new Map<string, { entry: VaultEntry; lines: string[]; fold: boolean }[]>();
@@ -1473,12 +1869,60 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
   // the length of the longest value in the longest spelling `find` matches (decomposed, in capitals), for `vaultReach`
   let longest = 0;
 
+  // The search index (since 1.7.3): every spelling `find`
+  // searches for, in a `Trie` per kind of text it is searched in, with what each spelling is (by its id in its trie).
+  // In the reading of a text: the reading of a value without a caseless part, and the capitals `k.scan` lists; in the
+  // reading in ASCII lower case: a value's caseless form; for `variants`, in the white-space reading (and its lower case
+  // for a form that matches in any ASCII case): the first line of every form of a value with white space, and, in that
+  // text with every ", " as " ", the lines of a form joined by " " where no line ends with a comma (`Hay.places`).
+  // Spellings are added when the vault indexes a value and never built again; `clear()` starts empty ones.
+  // All four kinds are in one trie in ASCII lower case (`inText`), so that a text is walked once in its lower case: a
+  // spelling that must match as it is written is then confirmed at each of its places (`confirm`), and the forms of the
+  // white-space reading are read off the same walk when that reading is the text itself.
+  type Form = { entry: VaultEntry; lines: string[]; fold: boolean; findable: boolean; joined?: number };
+  type Spelling =
+    | { kind: typeof READ; k: Known; exact: string }
+    | { kind: typeof LOWER; k: Known }
+    | { kind: typeof PLAIN; form: Form; exact: string }
+    | { kind: typeof FOLDED; form: Form };
+  let inText = new Trie();
+  let spellingOf: Spelling[] = [];
+  let inJoined = new Trie();
+  let inJoinedFolded = new Trie();
+  // the values whose spellings are in inRead and inLower (a local value that the application tags later keeps them)
+  const searched = new Set<string>();
+  // what `find` has read lately (section 2.3 of the design): per text, its readings, the places of the index's spellings
+  // and the hits of each kind of search; good only for the `version` of the vault it was made at, which every change of
+  // what `find` reads moves on
+  let version = 0;
+  let memo: Searched[] = [];
+
+  const spell = (key: string, s: Spelling) => {
+    inText.add(key);
+    spellingOf.push(s);
+  };
+  const searchable = (k: Known) => {
+    if (searched.has(k.entry.value)) return;
+    searched.add(k.entry.value);
+    if (k.caseless > 0) spell(k.lower, { kind: LOWER, k });
+    else spell(asciiLower(k.read), { kind: READ, k, exact: k.read });
+    for (const u of k.scan) spell(asciiLower(u), { kind: READ, k, exact: u });
+  };
+  const searchableForm = (f: Form) => {
+    // (a folded form's lines are in lower case already)
+    if (f.fold) spell(f.lines[0], { kind: FOLDED, form: f });
+    else spell(asciiLower(f.lines[0]), { kind: PLAIN, form: f, exact: f.lines[0] });
+    if (f.lines.length > 1 && !f.lines.some((line) => line.endsWith(","))) f.joined = (f.fold ? inJoinedFolded : inJoined).add(f.lines.join(" "));
+  };
+
   /** A value the vault searches for: its spellings indexed. */
   const index = (e: VaultEntry) => {
+    version++;
     if (NUMBER_ONLY.test(e.value) && !byNumber.has(plainNumber(e.value))) byNumber.set(plainNumber(e.value), e);
     if (ISO_DATE.test(e.value)) byDate.set(e.value, e);
     const k = knownOf(e);
     known.set(e.value, k);
+    searchable(k);
     longest = Math.max(longest, e.value.length, e.value.normalize("NFD").length, ...k.uppers.map((u) => Math.max(u.length, u.normalize("NFD").length)));
     if (!byRead.has(k.read)) byRead.set(k.read, k);
     for (const u of k.uppers) if (!byUpper.has(u)) byUpper.set(u, k);
@@ -1489,14 +1933,15 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
       // the value's lines, and its lines in capitals (each way a language writes them) where those are another
       // spelling than the lines match already ("JOSÉ   GARCÍA" for a known "José García": capitals that ASCII lower
       // case does not undo), as written
-      const forms = [{ entry: e, lines, fold, findable: k.findable, need: firstWide(lines.join("")) }];
+      const forms: Form[] = [{ entry: e, lines, fold, findable: k.findable }];
       for (const u of k.uppers) {
         const upper = linesOf(u);
         const another = !fold || upper.length !== lines.length || upper.some((l, i) => asciiLower(l) !== lines[i]);
-        if (upper.length > 0 && another) forms.push({ entry: e, lines: upper, fold: false, findable: k.findable, need: firstWide(upper.join("")) });
+        if (upper.length > 0 && another) forms.push({ entry: e, lines: upper, fold: false, findable: k.findable });
       }
       spaced.set(e.value, forms);
       for (const f of forms) {
+        searchableForm(f);
         const key = asciiLower(commaless(f.lines.join(" ")));
         bySpelling.set(key, [...(bySpelling.get(key) ?? []), { entry: e, lines: f.lines, fold: f.fold }]);
       }
@@ -1514,8 +1959,11 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
       age.set(e.value, age.size);
       if (restoreOnly) {
         // (searched for only where every known value is, whatever its length: model text without a record)
+        version++;
         local.add(e.value);
-        known.set(e.value, knownOf(e));
+        const k = knownOf(e);
+        known.set(e.value, k);
+        searchable(k);
       } else index(e);
     }
     counters.set(m[1], Math.max(counters.get(m[1]) ?? 0, Number(m[2])));
@@ -1557,6 +2005,9 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
     return sameExactly(read.slice(0, cut));
   };
   const sameExactly = (read: string): VaultEntry | undefined => {
+    // (every key of byRead, byUpper and byLower is at most `longest` long: a longer read is none of them, and is not
+    // lowered for the look, B5 (e))
+    if (read.length > longest) return undefined;
     let best: Known | undefined;
     const take = (k: Known | undefined) => {
       if (k && (!best || age.get(k.entry.value)! < age.get(best.entry.value)!)) best = k;
@@ -1588,6 +2039,144 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
       if (v === undefined) return whole;
       return options.json ? JSON.stringify(v).slice(1, -1) : v;
     });
+
+  /** What `find` has read of `text` at this version of the vault: made, or taken from the memo (the last MEMO_MAX texts,
+   *  the most recently used last). An entry of an earlier version never answers: it is dropped. */
+  const searchOf = (text: string): Searched => {
+    for (let i = memo.length - 1; i >= 0; i--) {
+      const m = memo[i];
+      if (m.version === version && m.text === text) {
+        if (i !== memo.length - 1) {
+          memo.splice(i, 1);
+          memo.push(m);
+        }
+        return m;
+      }
+    }
+    // the text as the vault reads it (full-width ASCII as ASCII, NFC), searched for each value as the vault reads it
+    const reading = vaultReading(text);
+    const m: Searched = { text, version, r: reading.text, rmap: reading.map, hits: [] };
+    memo = memo.filter((x) => x.version === version);
+    memo.push(m);
+    if (memo.length > MEMO_MAX) memo.shift();
+    let held = 0;
+    for (const x of memo) held += x.text.length;
+    const room = Math.max(MEMO_CHARS, MEMO_SPAN * text.length);
+    while (memo.length > 1 && held > room) held -= memo.shift()!.text.length;
+    return m;
+  };
+
+  /** The hits of one kind of search of a text (`loose`, `stamp` = variants), before they are sorted and merged: what the
+   *  loop over every known value of 1.7.2 found, from the places the index gives (a spelling that is not in the text
+   *  gave no hit then and is not visited now). */
+  const rawHits = (read: Searched, text: string, loose: boolean, stamp: boolean): Hit[] => {
+    const hits: Hit[] = [];
+    const { r, rmap } = read;
+    const at = rmap ? (i: number) => rmap[i] : (i: number) => i;
+    const atEnd = rmap ? (i: number) => endIn(rmap, i) : (i: number) => i; // (where a hit ends)
+    // (a hit takes in what joins its last character, so that it never ends inside a grapheme cluster)
+    const take = (k: Known, i: number, length: number) => {
+      if (loose || atEdges(r, i, i + length, r.slice(i, i + length), stamp))
+        hits.push({ start: at(i), end: atEnd(widen(r, i + length)), label: k.entry.label, value: k.entry.value, age: age.get(k.entry.value) });
+    };
+    // one walk of the reading in lower case: the reading of a value without a caseless part and the spellings in
+    // capitals the caseless search does not find (each confirmed as written), and the caseless part of a value in any
+    // ASCII case, its rest as it is written
+    const all = (read.places ??= inText.places((read.lower ??= asciiLower(r))));
+    for (const [id, places] of all) {
+      const s = spellingOf[id];
+      if (s.kind === READ) {
+        if (loose || s.k.findable) for (const i of confirm(places, r, s.exact)) take(s.k, i, s.exact.length);
+      } else if (s.kind === LOWER) {
+        const { k } = s;
+        if (loose || k.findable) for (const i of followedBy(places, r, k.caseless, k.read.slice(k.caseless))) take(k, i, k.read.length);
+      }
+    }
+    if (stamp && byDate.size > 0) {
+      // a date in a Python repr or call ("datetime.date(1990, 1, 2)", which LangChain writes for a tool's date with
+      // str()): its year, month and day are that date
+      for (const m of r.matchAll(DATE_CALL)) {
+        if (isWord(charBefore(r, m.index))) continue;
+        const e = byDate.get(`${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`);
+        if (!e) continue;
+        const start = m.index + m[0].indexOf(m[1], m[0].indexOf("("));
+        hits.push({ start: at(start), end: atEnd(widen(r, m.index + m[0].length)), label: e.label, value: e.value, age: age.get(e.value) });
+      }
+    }
+    if (stamp && spaced.size > 0) {
+      // white space written another way: the text with every run of white space as one space, and each value line by
+      // line; between two lines of a value stands white space, or a comma and white space ("12 Main St, Seoul")
+      const plain = (read.plain ??= spaceReading(r));
+      const pmap = plain.map;
+      const pat = pmap ? (i: number) => at(pmap[i]) : at;
+      const patEnd = pmap ? (i: number) => atEnd(pmap[i]) : atEnd;
+      // (the white-space reading is the reading itself when its white space is single spaces: then the walk above has
+      // its places already)
+      const same = plain.map === undefined;
+      const plainLower = same ? read.lower! : (read.plainLower ??= asciiLower(plain.text));
+      const hays = (read.hays ??= new Map());
+      const hayOf = (fold: boolean): Hay => {
+        let hay = hays.get(fold);
+        if (!hay) hays.set(fold, (hay = new Hay(fold ? plainLower : plain.text)));
+        return hay;
+      };
+      const joined = (read.joined ??= new Map());
+      const one = (f: Form, starts: readonly number[]) => {
+        if (!loose && !f.findable) return;
+        const { entry: e, lines, fold } = f;
+        const hay = hayOf(fold);
+        let joinedStarts: readonly number[] | undefined;
+        if (f.joined !== undefined) {
+          let all = joined.get(fold);
+          if (!all) joined.set(fold, (all = (fold ? inJoinedFolded : inJoined).places(hay.joinedText().text)));
+          joinedStarts = all.get(f.joined) ?? [];
+        }
+        const places = hay.places(lines, starts, joinedStarts);
+        // (where the value is written as it is, the search above has it: a long value at many places is looked for in
+        // the text once, the places of a value otherwise one by one; the same places either way)
+        let written: Set<number> | undefined;
+        const once = e.value.length > SHORT_NEEDLE && places.length * e.value.length > text.length;
+        const asWritten = (start: number, stop: number) =>
+          stop - start === e.value.length && (once ? (written ??= new Set(occurrences(text, e.value))).has(start) : text.startsWith(e.value, start));
+        for (const [i, end] of places) {
+          const start = pat(i);
+          if (!asWritten(start, patEnd(end)) && (loose || atEdges(plain.text, i, end, plain.text.slice(i, end))))
+            hits.push({ start, end: patEnd(widen(plain.text, end)), label: e.label, value: e.value, age: age.get(e.value) });
+        }
+      };
+      for (const [id, places] of same ? all : (read.plainPlaces ??= inText.places(plainLower))) {
+        const s = spellingOf[id];
+        if (s.kind === PLAIN) {
+          const starts = confirm(places, plain.text, s.exact);
+          if (starts.length > 0) one(s.form, starts);
+        } else if (s.kind === FOLDED) one(s.form, places);
+      }
+    }
+    if (stamp && byNumber.size > 0) {
+      // a number in another spelling: every number in the text, in its plain form
+      for (const m of r.matchAll(NUMBERS)) {
+        let start = m.index;
+        const end = start + m[0].length;
+        // a minus sign belongs to the number unless it joins it to what stands before ("010-1234")
+        if (r[start - 1] === "-" && !isWord(charBefore(r, start - 1))) start--;
+        const written = r.slice(start, end);
+        if (!NUMBER_ONLY.test(written)) continue;
+        const plain = plainNumber(written);
+        let e = byNumber.get(plain);
+        // one rule for a sign: a number whose plain form without its minus sign is a known value is that value, and
+        // the sign stays outside ("-4.524e3" and "-4524" for a known 4524 both become "-[ID_NUMBER_1]")
+        if (!e && plain.startsWith("-")) {
+          e = byNumber.get(plain.slice(1));
+          start++;
+        }
+        if (!e || r.slice(start, end) === e.value) continue;
+        // (where a number stands on its own, by the edges of every other value: not "café4.524e3", not "4.524e3.1")
+        if (loose || (plain.replace("-", "").length >= 3 && atEdges(r, start, end, r.slice(start, end))))
+          hits.push({ start: at(start), end: atEnd(widen(r, end)), label: e.label, value: e.value, age: age.get(e.value) });
+      }
+    }
+    return hits;
+  };
 
   const vault: Vault = {
     get size() {
@@ -1641,117 +2230,14 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
     },
     find(text, options) {
       const loose = options?.loose === true;
-      // (`age`: when the value was added; where two values are found on the same part of a text, one as it is written
-      // and one in another spelling, the older one goes first, so that a value keeps its placeholder)
-      const hits: { start: number; end: number; label: string; value: string; age?: number }[] = [];
       if (known.size === 0) return [];
       const stamp = options?.variants === true;
-      // the text as the vault reads it (full-width ASCII as ASCII, NFC), searched for each value as the vault reads it
-      const reading = vaultReading(text);
-      const r = reading.text;
-      const rmap = reading.map;
-      const at = rmap ? (i: number) => rmap[i] : (i: number) => i;
-      const atEnd = rmap ? (i: number) => endIn(rmap, i) : (i: number) => i; // (where a hit ends)
-      let lower: string | undefined;
-      // whether the text holds a character that is not ASCII (a spelling with one stands only in a text that holds it)
-      let wide: Map<string, boolean> | undefined;
-      const ascii = allAscii(r);
-      const holds = (c: string) => {
-        if (c === "") return true;
-        if (ascii) return false;
-        wide ??= new Map();
-        let x = wide.get(c);
-        if (x === undefined) wide.set(c, (x = r.includes(c)));
-        return x;
-      };
-      for (const k of known.values()) {
-        if (!loose && !k.findable) continue;
-        const e = k.entry;
-        // (a hit takes in what joins its last character, so that it never ends inside a grapheme cluster)
-        const take = (i: number, length: number) => {
-          if (loose || atEdges(r, i, i + length, r.slice(i, i + length), stamp))
-            hits.push({ start: at(i), end: atEnd(widen(r, i + length)), label: e.label, value: e.value, age: age.get(e.value) });
-        };
-        if (k.caseless > 0) {
-          // the caseless part in any ASCII case, the rest as it is written
-          lower ??= asciiLower(r);
-          const first = lower.indexOf(k.lower);
-          if (first >= 0) for (const i of followedBy(occurrences(lower, k.lower, first), r, k.caseless, k.read.slice(k.caseless))) take(i, k.read.length);
-        } else {
-          const first = r.indexOf(k.read);
-          if (first >= 0) for (const i of occurrences(r, k.read, first)) take(i, k.read.length);
-        }
-        // (the spellings in capitals the caseless search does not find already, each only in a text that holds its first
-        // character that is not ASCII)
-        for (const { text: u, need } of k.scan) {
-          if (need !== "" && (ascii || !holds(need))) continue;
-          const first = r.indexOf(u);
-          if (first >= 0) for (const i of occurrences(r, u, first)) take(i, u.length);
-        }
-      }
-      if (options?.variants && byDate.size > 0) {
-        // a date in a Python repr or call ("datetime.date(1990, 1, 2)", which LangChain writes for a tool's date with
-        // str()): its year, month and day are that date
-        for (const m of r.matchAll(DATE_CALL)) {
-          if (isWord(charBefore(r, m.index))) continue;
-          const e = byDate.get(`${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`);
-          if (!e) continue;
-          const start = m.index + m[0].indexOf(m[1], m[0].indexOf("("));
-          hits.push({ start: at(start), end: atEnd(widen(r, m.index + m[0].length)), label: e.label, value: e.value, age: age.get(e.value) });
-        }
-      }
-      if (options?.variants && spaced.size > 0) {
-        // white space written another way: the text with every run of white space as one space, and each value line
-        // by line; between two lines of a value stands white space, or a comma and white space ("12 Main St, Seoul")
-        const plain = spaceReading(r);
-        const pmap = plain.map;
-        const pat = pmap ? (i: number) => at(pmap[i]) : at;
-        const patEnd = pmap ? (i: number) => atEnd(pmap[i]) : atEnd;
-        let plainLower: string | undefined;
-        const hays = new Map<boolean, Hay>();
-        for (const { entry: e, lines, fold, findable: f, need } of [...spaced.values()].flat()) {
-          if ((!loose && !f) || (need !== "" && (ascii || !holds(need)))) continue;
-          const hayText = fold ? (plainLower ??= asciiLower(plain.text)) : plain.text;
-          // (a value whose first line is not in the text costs one `indexOf`, as before 1.7.2)
-          const first = hayText.indexOf(lines[0]);
-          if (first < 0) continue;
-          let hay = hays.get(fold);
-          if (!hay) hays.set(fold, (hay = new Hay(hayText)));
-          // (where the value is written as it is, the search above has it: for a long value, every such place at once)
-          let written: Set<number> | undefined;
-          const asWritten = (start: number, stop: number) =>
-            stop - start === e.value.length &&
-            (e.value.length <= SHORT_NEEDLE ? text.startsWith(e.value, start) : (written ??= new Set(occurrences(text, e.value))).has(start));
-          for (const [i, end] of hay.places(lines, first)) {
-            const start = pat(i);
-            if (!asWritten(start, patEnd(end)) && (loose || atEdges(plain.text, i, end, plain.text.slice(i, end))))
-              hits.push({ start, end: patEnd(widen(plain.text, end)), label: e.label, value: e.value, age: age.get(e.value) });
-          }
-        }
-      }
-      if (options?.variants && byNumber.size > 0) {
-        // a number in another spelling: every number in the text, in its plain form
-        for (const m of r.matchAll(NUMBERS)) {
-          let start = m.index;
-          const end = start + m[0].length;
-          // a minus sign belongs to the number unless it joins it to what stands before ("010-1234")
-          if (r[start - 1] === "-" && !isWord(charBefore(r, start - 1))) start--;
-          const written = r.slice(start, end);
-          if (!NUMBER_ONLY.test(written)) continue;
-          const plain = plainNumber(written);
-          let e = byNumber.get(plain);
-          // one rule for a sign: a number whose plain form without its minus sign is a known value is that value,
-          // and the sign stays outside ("-4.524e3" and "-4524" for a known 4524 both become "-[ID_NUMBER_1]")
-          if (!e && plain.startsWith("-")) {
-            e = byNumber.get(plain.slice(1));
-            start++;
-          }
-          if (!e || r.slice(start, end) === e.value) continue;
-          // (where a number stands on its own, by the edges of every other value: not "café4.524e3", not "4.524e3.1")
-          if (loose || (plain.replace("-", "").length >= 3 && atEdges(r, start, end, r.slice(start, end))))
-            hits.push({ start: at(start), end: atEnd(widen(r, end)), label: e.label, value: e.value, age: age.get(e.value) });
-        }
-      }
+      const read = searchOf(text);
+      const kind = (loose ? 2 : 0) + (stamp ? 1 : 0);
+      // (`age`: when the value was added; where two values are found on the same part of a text, one as it is written
+      // and one in another spelling, the older one goes first, so that a value keeps its placeholder. A copy is sorted:
+      // the memo keeps the hits as they were found)
+      const hits = [...(read.hits[kind] ??= rawHits(read, text, loose, stamp))];
       hits.sort((a, b) => a.start - b.start || b.end - a.end || (a.age ?? 0) - (b.age ?? 0));
       const out: { start: number; end: number; label: string; value: string }[] = [];
       const merged = new Set<number>(); // (the value of a merged hit is cut once, when all of it is known)
@@ -1765,6 +2251,7 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
         } else out.push(h);
       }
       for (const i of merged) out[i].value = text.slice(out[i].start, out[i].end);
+      if (text.length > LET_GO_CHARS) letGo(read);
       return out;
     },
     whole(text) {
@@ -1778,7 +2265,7 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
       for (const written of [text, ...readings.map((r) => r.text)]) {
         const read = vaultReading(written).text;
         const found = [sameRead(read), NUMBER_ONLY.test(read) ? byNumber.get(plainNumber(read)) : undefined];
-        if (bySpelling.size > 0 && read.search(SPACES) >= 0) {
+        if (bySpelling.size > 0 && read.search(SPACES) >= 0 && keptAtMost(read, longest)) {
           const plain = spaceReading(read).text;
           const low = asciiLower(plain);
           found.push(bySpelling.get(commaless(low))?.find((x) => linesAt(x.fold ? low : plain, x.lines, 0) === plain.length)?.entry);
@@ -1797,7 +2284,7 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
         out += text.slice(last, h.start) + (byValue.get(h.value)?.tag ?? vault.tag(h.label, h.value));
         last = h.end;
       }
-      return out + text.slice(last);
+      return hits.length === 0 ? text : sequential(out + text.slice(last));
     },
     remember(key, masked, expected) {
       if (expected !== undefined && expected !== generation) return false;
@@ -1855,6 +2342,13 @@ export function createVault(state: readonly VaultEntry[] | VaultState = []): Vau
       replays.clear();
       local.clear();
       longest = 0;
+      inText = new Trie();
+      spellingOf = [];
+      inJoined = new Trie();
+      inJoinedFolded = new Trie();
+      searched.clear();
+      memo = [];
+      version++;
       generation++;
     },
   };

@@ -2,30 +2,67 @@
 
 > Open-source SDK and small models that detect and mask personal information (names, phone numbers, emails, addresses,
 > ID numbers, account numbers, secrets) in text before it reaches an LLM, a log or a trace. The models run where the
-> code runs: in the browser (WebAssembly), on iOS and Android, or on a server. Nothing is sent to another service and no
-> API key is needed. Apache-2.0.
+> code runs: in the browser (WebAssembly), on iOS and Android, or on a server. Detection runs in the app's own process;
+> what the app then sends on is the masked text, with anything the model missed. With a vault, the middlewares put
+> this call's placeholders back, as the model wrote them, in the answer and in the string arguments of the tools you
+> name. Apache-2.0, free for any use including commercial use.
 
 - 54 languages, 13 labels (11 plus 2 level-2 labels for indirect identifiers)
 - Four model sizes: nano 2.6 MB, small 7.1 MB, medium 11.3 MB (default), large 15.5 MB
 - Published miss rates per label, format and language: https://github.com/newmean-ai/pii/blob/main/docs/results/models-v1.1-public-test.md
 - Miss and over-masking of every model size per language and per label, on the public test and four external datasets:
   https://pii.newmean.ai/results/
-- Integrations: LangChain (Python and JavaScript), Vercel AI SDK, LiteLLM, Microsoft Presidio, Langfuse
-- Numbered placeholders that can be restored in the model's answer ("vault", since 1.7.2)
+- Integrations: LangChain (Python and JavaScript), Vercel AI SDK, LiteLLM, Presidio, Langfuse
+- Vault (since 1.7.2, all six packages): within one vault, a value keeps its numbered placeholder such as `[PERSON_1]`,
+  and the vault can undo it. With a vault, the Vercel AI SDK, LangChain and LangChain.js middlewares restore this call's
+  placeholders, as the model wrote them, in the answer and in the string arguments of the tools you name; other tools
+  get the placeholders, and tokens streamed through LangChain.js callbacks show the placeholders
+
+## Questions
+
+- Mask PII before a prompt reaches OpenAI or Anthropic: the Vercel AI SDK middleware (`@newmean-ai/pii/ai-sdk`), the
+  LangChain.js middleware (`@newmean-ai/pii/langchain`) or the detector for LangChain's `PIIMiddleware` in Python
+  (`newmean_pii.langchain`) masks, in the app, what the model finds in the messages of the roles it is set to (the
+  user's by default); the guardrail of a LiteLLM proxy (`newmean_pii.litellm`) masks in the proxy, after the text has
+  reached it
+- Does the text leave the device: detection runs in the app's own process; what the app then sends on is the masked
+  text, with anything the model missed. The demo sends usage measurements, never the text. Model and tokenizer files
+  are downloaded once and cached, or bundled with the app; each browser engine is a part of the package loaded on first
+  use. In JavaScript the files are checked against pinned SHA-256 values when `verify` is on (the default) and Web
+  Crypto is available; the Python package checks them on every load
+- Presidio: a Python framework that combines recognizers and installs as Python packages or Docker services;
+  newmean-pii is one model in four sizes that also runs in a web page and a mobile app. `newmean_pii.presidio` adds it to
+  Presidio as a recognizer. Presidio is not in the newmean-pii results table
+- Accuracy, model only, share of PII characters left unmasked by newmean-pii-medium (the default) on external datasets
+  none of the models was trained on: KDPII 11.5%, OpenPII 6.3%, Nemotron-PII 7.7%, Gretel finance 21.5%. No detector
+  finds everything
 
 ## Install
 
 - Browser, Node.js: `npm install @newmean-ai/pii`
 - Python 3.9+: `pip install newmean-pii`
 - iOS 15+, macOS 12+: Swift Package Manager, `https://github.com/newmean-ai/pii`
-- Android 7.0+: `implementation("ai.newmean:pii:1.7.2")`
+- Android 7.0+: `implementation("ai.newmean:pii:1.7.3")`
 - Flutter, Dart: `flutter pub add newmean_pii`
 - Rust: `cargo add newmean-pii`
 
 ## Docs
 
 - [README](https://github.com/newmean-ai/pii/blob/main/README.md): install, results, what each release changes
-- [JavaScript API](https://github.com/newmean-ai/pii/blob/main/js/README.md), including the AI SDK and LangChain.js middlewares
+- [JavaScript API](https://github.com/newmean-ai/pii/blob/main/js/README.md), including the Vercel AI SDK and LangChain.js middlewares and the vault
 - [Python API](https://github.com/newmean-ai/pii/blob/main/python/README.md), including LangChain, LiteLLM, Presidio and Langfuse
+- [Release notes of 1.7.2](https://github.com/newmean-ai/pii/releases/tag/1.7.2): the vault, the x86-64 AVX2 kernel
 - [Technical report](https://github.com/newmean-ai/pii/blob/main/docs/report/REPORT.md): data, models, evaluation
-- [Demo](https://pii.newmean.ai/): try it in the browser; the text stays on the device
+- [Results](https://pii.newmean.ai/results/): misses and over-masking by language and label
+- [Demo](https://pii.newmean.ai/): try it in the browser; the demo sends usage measurements, never the text
+
+## Links
+
+- [GitHub](https://github.com/newmean-ai/pii)
+- [npm: @newmean-ai/pii](https://www.npmjs.com/package/@newmean-ai/pii)
+- [PyPI: newmean-pii](https://pypi.org/project/newmean-pii/)
+- [pub.dev: newmean_pii](https://pub.dev/packages/newmean_pii)
+- [crates.io: newmean-pii](https://crates.io/crates/newmean-pii)
+- [Maven Central: ai.newmean:pii](https://central.sonatype.com/artifact/ai.newmean/pii)
+- [Hugging Face: models and the public test set](https://huggingface.co/newmean-ai)
+- [License: Apache-2.0](https://github.com/newmean-ai/pii/blob/main/LICENSE)

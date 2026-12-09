@@ -8,6 +8,7 @@ import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { piiMiddleware } from "../src/langchain";
 import { createMasker, OPTION_PATHS } from "../src/masker";
+import { assertDoublingAsync } from "./doubling";
 import type { Redactor } from "../src/redactor";
 
 // A test with an assertion on measured time (a doubling ratio or a time limit) runs alone, never inside a functional
@@ -1470,6 +1471,45 @@ describe("piiMiddleware with a vault: the model's own request fields (gate run o
     expect(got.invocationParams({})).toEqual({ model: "gpt-x", user: "[PERSON_1] u-17", metadata: { since: "2020-01-02T00:00:00.000Z", tags: {} } });
   });
 
+  // (1.7.3, a class A of bot/38-t5-fix-own-fields: @langchain/google-genai's ChatGoogleGenerativeAI puts safetySettings
+  // into its client when it is made, outside invocationParams, so a known value there was sent as written. The real
+  // class runs in the gate step g5-own-fields: training/scripts/sdk_checks/own_fields_probe.mjs)
+  it("fails the call before sending when a field the model does not report in its invocationParams holds a known value (Google safetySettings)", async () => {
+    const sent: Record<string, unknown>[] = [];
+    class GoogleLike extends FakeListChatModel {
+      safetySettings: Record<string, unknown>[];
+      stopSequences: string[];
+      client: { safetySettings: Record<string, unknown>[] };
+      constructor(fields: { safetySettings: Record<string, unknown>[]; stopSequences?: string[] }) {
+        super({ responses: ["x"] });
+        this.safetySettings = fields.safetySettings;
+        this.stopSequences = fields.stopSequences ?? [];
+        this.client = { safetySettings: fields.safetySettings };  // (made with the model, as the real class does)
+      }
+      invocationParams(_options?: unknown): any {
+        return { model: "gemini-x", stopSequences: this.stopSequences };
+      }
+      async _generate(messages: BaseMessage[], options: any): Promise<any> {
+        sent.push({ ...this.invocationParams(options), safetySettings: this.client.safetySettings, messages: messages.map((m) => m.content) });
+        return answer("done");
+      }
+      bindTools(): any {
+        return this;
+      }
+    }
+    const held = new GoogleLike({ safetySettings: [{ category: "HARM_CATEGORY_HARASSMENT", note: "Kim Minsu" }], stopSequences: ["Kim Minsu"] });
+    const agent = createAgent({ model: held, tools: [], middleware: [piiMiddleware({ redactor: none, vault: known() })] });
+    await expect(agent.invoke({ messages: [new HumanMessage("Hi.")] })).rejects.toThrow(/^\[@newmean-ai\/pii\] the model's own field "safetySettings"[^]* holds a value the vault knows/);
+    expect(sent).toHaveLength(0);
+    // without a known value there, the call goes, and the field it reads (stopSequences) is sent hidden
+    const plain = new GoogleLike({ safetySettings: [{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" }], stopSequences: ["Kim Minsu"] });
+    const agent2 = createAgent({ model: plain, tools: [], middleware: [piiMiddleware({ redactor: none, vault: known() })] });
+    await agent2.invoke({ messages: [new HumanMessage("Hi.")] });
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent[0])).not.toMatch(LEAK);
+    expect(sent[0].stopSequences).toEqual(["[PERSON_1]"]);
+  });
+
   it("hides the fields of the model a model made on each call makes (initChatModel), when it makes it", async () => {
     const sent: Record<string, unknown>[] = [];
     const inner = openAILike(own(), sent);
@@ -2179,21 +2219,19 @@ describe("piiMiddleware with a vault: schemas and lists built once, identifiers 
         extra_body: Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, { previous_response_id: "Kim Minsu" }])),
       },
     });
-    const time = async (n: number) => {
-      let best = Infinity;
-      for (let r = 0; r < 3; r++) {
-        const r0 = request(n);
-        const t = performance.now();
+    // (the doubling helper since 1.7.3: warm-up at 4n, batches of at least 20 ms, the median of three samples, a second
+    // measurement before a rejection; best of three single calls flaked under load. Each call has a request, a
+    // middleware and a vault of its own, as before; building the request is linear and hides no faster growth)
+    const make = (n: number) => {
+      const call = async () => {
         let got: any;
-        await hook(piiMiddleware({ redactor: off, vault: known() }))(r0, async (x) => ((got = x), new AIMessage("ok")));
-        best = Math.min(best, performance.now() - t);
-        expect(JSON.stringify([got.tools, got.modelSettings])).not.toContain("Kim Minsu");
-      }
-      return best;
+        await hook(piiMiddleware({ redactor: off, vault: known() }))(request(n), async (x) => ((got = x), new AIMessage("ok")));
+        return got;
+      };
+      return call;
     };
-    await time(100);
-    const [a, b, c] = [await time(200), await time(400), await time(800)];
-    expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
+    for (const n of [200, 400, 800]) expect(JSON.stringify(await make(n)().then((g) => [g.tools, g.modelSettings]))).not.toContain("Kim Minsu");
+    await assertDoublingAsync("LangChain.js, class-backed definitions and settings at exact paths", 200, make);
   });
 });
 

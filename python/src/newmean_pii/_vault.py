@@ -20,11 +20,30 @@ from __future__ import annotations
 
 import bisect
 import json
+import os
 import re
 import threading
 import unicodedata
 from array import array
-from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
+
+# The readings of a text through its escapes and the walk of the search index in C (_search.c in the native extension,
+# since 1.7.3): the same algorithms as escaped_readings and _Trie below, step for step, with the same output. Without
+# the extension (or with NEWMEAN_PII_PURE_SEARCH=1, for the tests that run both) the Python code below runs.
+_NATIVE_READINGS: Any = None
+_NATIVE_TRIE: Any = None
+_NATIVE_SPACES: Any = None
+_FIRST_PAST: Any = None
+if os.environ.get("NEWMEAN_PII_PURE_SEARCH", "") != "1":
+    try:
+        from . import _core as _native
+
+        _NATIVE_READINGS = getattr(_native, "readings", None)
+        _NATIVE_TRIE = getattr(_native, "Trie", None)
+        _NATIVE_SPACES = getattr(_native, "space_reading", None)
+        _FIRST_PAST = getattr(_native, "first_past", None)
+    except ImportError:
+        pass
 
 #: Placeholders to restore: a set (current values) or a mapping tag -> value (a snapshot from Vault.bindings).
 Only = Optional[Union[AbstractSet[str], Mapping[str, str]]]
@@ -65,13 +84,46 @@ def _next_family(family: str) -> str:
 _MISSING: Any = object()
 
 
+def _rebuilt(value: Any, leaf: Any, tuples: bool) -> Any:
+    """value with every dict, list and tuple in it built anew and leaf applied to everything else, in the order of the
+    data, depth first, as {k: f(x)}, [f(x)] and tuple(f(x)) over each level would (tuples: tuples stay tuples, else they
+    become lists). A walk with a stack of its own (since 1.7.3, G16: data nested deeper than the call stack goes)."""
+    if not isinstance(value, (dict, list, tuple)):
+        return leaf(value)
+    # a frame: [the container, its keys (None for a sequence), its items, the next index, what is built]
+    def frame(c: Any) -> List[Any]:
+        if isinstance(c, dict):
+            return [c, list(c), list(c.values()), 0, []]
+        return [c, None, list(c), 0, []]
+
+    def done(fr: List[Any]) -> Any:
+        c, keys, _items, _i, out = fr
+        if keys is not None:
+            return dict(zip(keys, out))
+        return tuple(out) if tuples and isinstance(c, tuple) else out
+
+    stack = [frame(value)]
+    while True:
+        fr = stack[-1]
+        i = fr[3]
+        if i < len(fr[2]):
+            fr[3] = i + 1
+            x = fr[2][i]
+            if isinstance(x, (dict, list, tuple)):
+                stack.append(frame(x))
+            else:
+                fr[4].append(leaf(x))
+            continue
+        stack.pop()
+        y = done(fr)
+        if not stack:
+            return y
+        stack[-1][4].append(y)
+
+
 def _copy_record(v: Any) -> Any:
     """A JSON-like copy of a replay record (tuples become lists, as after to_json and back)."""
-    if isinstance(v, dict):
-        return {k: _copy_record(x) for k, x in v.items()}
-    if isinstance(v, (list, tuple)):
-        return [_copy_record(x) for x in v]
-    return v
+    return _rebuilt(v, lambda x: x, False)
 # U+FF3B FULLWIDTH LEFT SQUARE BRACKET: what escape_tags puts in front of placeholder-like text that was already there.
 _ESCAPED_BRACKET = "\uff3b"
 # Scripts written without spaces between words (letters and marks of Thai, Lao, Myanmar, Khmer, Tai Tham, Balinese,
@@ -144,20 +196,51 @@ def _in(ranges, c: str) -> bool:
     return any(a <= cp <= b for a, b in ranges)
 
 
+def _joined_ranges(ranges: Any) -> Tuple[List[int], List[int]]:
+    """ranges as disjoint ranges in order (those that overlap or touch made one): their starts and their ends."""
+    starts: List[int] = []
+    ends: List[int] = []
+    for a, b in sorted(ranges):
+        if starts and a <= ends[-1] + 1:
+            ends[-1] = max(ends[-1], b)
+        else:
+            starts.append(a)
+            ends.append(b)
+    return starts, ends
+
+
+def _in_joined(joined: Tuple[List[int], List[int]], c: str) -> bool:
+    """_in for ranges made disjoint and in order by _joined_ranges: the same answer by a binary search."""
+    cp = ord(c)
+    i = bisect.bisect_right(joined[0], cp) - 1
+    return i >= 0 and cp <= joined[1][i]
+
+
+# (the lowest code point of each table: a character below it, as every ASCII one is, is in none of its ranges)
+_NO_SPACE_LOW = min(a for a, _ in _NO_SPACE)
+_NO_SPACE_MARKS_LOW = min(a for a, _ in _NO_SPACE_MARKS)
+_HANGUL_LOW = min(a for a, _ in _HANGUL)
+# (the same tables, disjoint and in order, for a binary search: the edge tests run for every place a value is found in
+# every reading of a call)
+_NO_SPACE_JOINED = _joined_ranges(_NO_SPACE)
+_NO_SPACE_MARKS_JOINED = _joined_ranges(_NO_SPACE_MARKS)
+_HANGUL_JOINED = _joined_ranges(_HANGUL)
+
+
 def _is_word(c: str) -> bool:
     return c == "_" or unicodedata.category(c)[0] in "LNM"
 
 
 def _no_space(c: str) -> bool:
-    return _in(_NO_SPACE, c)
+    return ord(c) >= _NO_SPACE_LOW and _in_joined(_NO_SPACE_JOINED, c)
 
 
 def _no_space_mark(c: str) -> bool:
-    return c != "" and _in(_NO_SPACE_MARKS, c)
+    return c != "" and ord(c) >= _NO_SPACE_MARKS_LOW and _in_joined(_NO_SPACE_MARKS_JOINED, c)
 
 
 def _hangul(c: str) -> bool:
-    return _in(_HANGUL, c)
+    return ord(c) >= _HANGUL_LOW and _in_joined(_HANGUL_JOINED, c)
 
 
 def _syllable(c: str) -> bool:
@@ -304,10 +387,14 @@ def _extends(c: str) -> bool:
     return _joins(c) or cp in (0x200C, 0x200D, 0xFF9E, 0xFF9F) or 0x1F3FB <= cp <= 0x1F3FF or 0xE0020 <= cp <= 0xE007F
 
 
+#: Below this character nothing joins the character before it (_extends: the first combining mark is U+0300).
+_JOINS_FROM = chr(0x300)
+
+
 def _widen(text: str, end: int) -> int:
     """end moved past what joins the character before it (_extends)."""
     n = len(text)
-    while end < n and _extends(text[end]):
+    while end < n and text[end] >= _JOINS_FROM and _extends(text[end]):
         end += 1
     return end
 
@@ -467,7 +554,9 @@ def _end_in(where: Sequence[int], i: int) -> int:
 
 
 def _ascii_lower(s: str) -> str:
-    return s.translate(_LOWER)
+    # (since 1.7.3 through bytes, the same string sooner: bytes.lower changes only the bytes A to Z, every byte of a
+    # multi-byte UTF-8 sequence is 0x80 or more, and surrogatepass carries a lone surrogate through both ways)
+    return s.lower() if s.isascii() else s.encode("utf-8", "surrogatepass").lower().decode("utf-8", "surrogatepass")
 
 
 _LOWER = {c: c + 32 for c in range(65, 91)}
@@ -490,6 +579,17 @@ def _at_edges(text: str, start: int, end: int, v: str, stamp: bool = False) -> b
     before = text[start - 1] if start > 0 else ""
     after = text[end] if end < len(text) else ""
     first, last = v[0], v[-1]
+    if before < "\x80" and after < "\x80" and first < "\x80" and last < "\x80":
+        # (all four ASCII or none: a word character is then a letter, a digit or "_", and no script without spaces,
+        # Hangul or mark is among them, so the tests below come to these; the same answer, sooner)
+        ok_before = before == "" or not (before == "_" or before.isalnum()) or not (first == "_" or first.isalnum())
+        ok_after = (
+            after == ""
+            or not (after == "_" or after.isalnum())
+            or not (last == "_" or last.isalnum())
+            or (stamp and after in ("T", "t") and text[end + 1 : end + 2] in _DIGITS and _ISO_DATE.fullmatch(v) is not None)
+        )
+        return ok_before and ok_after and not joined_to_number(text, start, end, v)
     ok_before = (
         before == ""
         or not _is_word(before)
@@ -514,6 +614,13 @@ def _at_edges(text: str, start: int, end: int, v: str, stamp: bool = False) -> b
     return ok_before and ok_after and not joined_to_number(text, start, end, v)
 
 
+
+def can_join_number(v: str) -> bool:
+    """Whether joined_to_number can be true for the value v in any text: only when v starts or ends with a digit or is a
+    signed number (its first and last characters and its form are all it reads of v). A name is never joined."""
+    return _is_number(v[0]) or _is_number(v[-1]) or _SIGNED_NUMBER.fullmatch(v) is not None
+
+
 def joined_to_number(text: str, start: int, end: int, v: str) -> bool:
     """Whether the value v at [start, end) of text is part of a longer number there: a dot between two digits joins
     them ("4524" in "4524.7" or in "1.4524"), and an exponent belongs to its number ("4524" in "1e+4524", and "-4524"
@@ -521,6 +628,16 @@ def joined_to_number(text: str, start: int, end: int, v: str) -> bool:
     is not joined to "<digit>e+" before it ("Unit+4E+12+Main+St" in a form field). A digit is any number character, as
     in a word."""
     first, last = v[0], v[-1]
+    if (
+        first not in _NUMBER_FIRST
+        and last not in _DIGITS
+        and (first < _ASCII_END or not _is_number(first))
+        and (last < _ASCII_END or not _is_number(last))
+    ):
+        # (a value that starts with neither a sign nor a number character and does not end in a number character is
+        # never joined: what the tests below come to for it, without the pattern; a name, the most common hit. Outside
+        # ASCII the category is read: "²" and "½" are number characters too)
+        return False
     number = _SIGNED_NUMBER.fullmatch(v) is not None
     before = text[start - 1] if start > 0 else ""
     second = text[start - 2] if start > 1 else ""
@@ -551,6 +668,9 @@ _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # the month and the day (the name must not end a longer word: not "update(1990, 1, 2)").
 _DATE_CALL = re.compile(r"(?:date|datetime)\([ \t]*([0-9]{4}),[ \t]*([0-9]{1,2}),[ \t]*([0-9]{1,2})(?=[ \t]*[,)])")
 _DIGITS = frozenset("0123456789")
+#: What a signed number (_SIGNED_NUMBER) starts with.
+_NUMBER_FIRST = frozenset("+-0123456789")
+_ASCII_END = chr(0x80)
 
 
 def _lines_of(value: str) -> List[str]:
@@ -627,74 +747,569 @@ def _same_as(k: _Known, s: str) -> bool:
     return c > 0 and len(s) == len(k.read) and _ascii_lower(s[:c]) == k.lower[:c] and s[c:] == k.read[c:]
 
 
-# Vault.find reads a text shorter than this through an index of the first two characters of each value it searches for,
-# when the vault holds at least _GRAM_VALUES values: only the values whose first two characters stand in the text are
-# searched (since 1.7.2, D4 of the release standard: a JSON row's short strings were each searched for every known value).
-# The values searched and the hits are the same as without the index.
+# Vault.find searches a text through the vault's search index (since 1.7.3: one walk of the text for every value) when
+# the vault holds at least _GRAM_VALUES values and the text is at most _GRAM_TEXT characters long or the vault holds at
+# least _INDEX_VALUES values; otherwise it looks for each value in turn with str.find, as before 1.7.3 (_each_value).
+# With the walk of the index in C (_NATIVE_TRIE) _INDEX_VALUES is _GRAM_VALUES: the walk is faster than str.find value
+# by value at every length measured from 8 values on, and with 16 to 511 values a 1 MiB text value by value took up to
+# 6.5 s through the middleware (the run of G d415810). Without it (the walk in Python) the limits stay: str.find runs in
+# C and is faster for a long text and few values. Both give the same hits; test_vault.py, test_vault_search.py and
+# test_vault_eq3.py compare them.
 _GRAM_TEXT = 4096
 _GRAM_VALUES = 16
+_INDEX_VALUES = _GRAM_VALUES if _NATIVE_TRIE is not None else 512
+#: How deep a spelling goes into the index: a longer one stops there and is confirmed where its first characters stand
+#: (the same length as _SHORT_NEEDLE, below which a value is compared again at each place).
+_TRIE_DEPTH = 32
+# The key of a node of the index that is not a character: the spellings that end there (id) and the long ones that stop
+# there (~id).
+_END = ""
+# The kinds of spelling in the index: a spelling of the reading that must match as it is written, a caseless form, the
+# first line of a white-space form that must match as it is written, and that of a folded form.
+_AS_READ, _CASELESS, _AS_PLAIN, _FOLDED = 0, 1, 2, 3
+#: How many texts the memo of find keeps (the texts of one call are searched again and again).
+_MEMO_MAX = 8
+#: How many characters the texts in the memo of find hold together at most (the last text is kept whatever its length):
+#: what find reads of a long text (its white-space reading, the places of the spellings, the hits) is many times the
+#: text, so long texts are not kept after the next one, while the parts of a text that its readings are made of (a few
+#: thousand characters each) are (B5 (e) of the 1.7.3 standard). A memo only saves work: what find gives is the same
+#: whatever it keeps.
+_MEMO_CHARS = 1 << 16
+# For the tests of EQ8 only: a message here makes the next walk of an index raise it.
+_FAIL_NEXT: List[str] = []
 
 
-def _grams(s: str) -> Set[str]:
-    """Every two characters that stand next to each other in s."""
-    return {s[i : i + 2] for i in range(len(s) - 1)}
+class _Trie:
+    """The search index of a vault for one kind of text: every spelling find searches for, in one trie of dicts by
+    character, so that a text is searched once for all of them. add puts a spelling in, in time linear in its length
+    (values learned during a call are added as they come; nothing is built again); places walks a text once, from each
+    of its places down the trie while the characters match, and gives every place where each spelling occurs in it,
+    overlapping places too: what _occurrences gives for that spelling alone. A spelling longer than _TRIE_DEPTH stops at
+    that depth; the places where its first characters stand are confirmed with startswith, or, when they are so many that
+    this would cost more than the text is long, by one _occurrences pass over the text. Spellings are only ever added,
+    each with the next id, so a snapshot that saw n of them reads only ids below n (another thread may add more)."""
+
+    __slots__ = ("root", "spellings", "native")
+
+    def __init__(self) -> None:
+        self.root: Dict[Any, Any] = {}
+        self.spellings: List[str] = []
+        # (the same trie in C, when the extension is there: root then stays empty)
+        self.native: Any = _NATIVE_TRIE() if _NATIVE_TRIE is not None else None
+
+    def add(self, s: str) -> int:
+        i = len(self.spellings)
+        if self.native is not None:
+            # (the C trie gives the same id: it counts its spellings as this list does)
+            self.native.add(s)
+            self.spellings.append(s)
+            return i
+        node = self.root
+        for c in s[:_TRIE_DEPTH]:
+            nxt = node.get(c)
+            if nxt is None:
+                nxt = node[c] = {}
+            node = nxt
+        self.spellings.append(s)
+        # (one list per node: a short spelling ends there as its id, a long one stops there as ~id)
+        node.setdefault(_END, []).append(~i if len(s) > _TRIE_DEPTH else i)
+        return i
+
+    def _walk(self, text: str, count: int, limit: int, out: Dict[int, List[int]], long: Dict[int, List[int]], shift: int) -> None:
+        """The walks from places 0 to count - 1 of text (reading as far as text goes): each spelling of an id below limit
+        that ends on the way is put in out at its place plus shift, each long one that stops there in long."""
+        get = self.root.get
+        n = len(text)
+        for i, c in enumerate(text):
+            if i >= count:
+                break
+            node = get(c)
+            j = i + 1
+            while node is not None:
+                e = node.get(_END)
+                if e is not None:
+                    for x in e:
+                        if x >= 0:
+                            if x < limit:
+                                at = out.get(x)
+                                if at is None:
+                                    out[x] = [i + shift]
+                                else:
+                                    at.append(i + shift)
+                        elif ~x < limit:
+                            long.setdefault(~x, []).append(i + shift)
+                if j >= n:
+                    break
+                node = node.get(text[j])
+                j += 1
+
+    def places(self, text: str, limit: int) -> Dict[int, List[int]]:
+        """Every place of text where each spelling of an id below limit starts, by id, each list in order."""
+        if _FAIL_NEXT:
+            raise RuntimeError(_FAIL_NEXT.pop())
+        out: Dict[int, List[int]] = {}
+        if not self.spellings or not limit:
+            return out
+        long: Dict[int, List[int]] = {}
+        n = len(text)
+        if self.native is not None:
+            # (the same walk in C: both dicts in the order of their first places, each list in order)
+            out, long = self.native.places(text, limit)
+        else:
+            self._walk(text, n, limit, out, long, 0)
+        if long:
+            for x, at in long.items():
+                s = self.spellings[x]
+                # (one pass over the text when confirming each place would cost more: the same places)
+                found = _occurrences(text, s) if len(at) * (len(s) - _TRIE_DEPTH) > n else [i for i in at if text.startswith(s, i)]
+                if found:
+                    out[x] = found
+        return out
+
+
+def _confirm(at: List[int], text: str, s: str) -> List[int]:
+    """The places of at (where s stands in another case, in order) where s stands in text as it is written: one by one,
+    or, when that would cost more than the text is long, by one pass over the text (the same places)."""
+    if len(s) <= _SHORT_NEEDLE or len(at) * len(s) <= len(text):
+        return [i for i in at if text.startswith(s, i)]
+    every = set(_occurrences(text, s))
+    return [i for i in at if i in every]
+
+
+class _Index:
+    """A vault's search index: one _Trie of every spelling find searches for in ASCII lower case (the reading of a value
+    without a caseless part and its capitals, confirmed as written; a caseless form; the first line of every white-space
+    form, confirmed as written unless the form is folded), what each spelling is, and the lines of a form of several
+    lines joined by " " where no line ends with a comma (in a trie of their own, as written, and one folded). A text is
+    walked once, in its white-space reading in lower case: a spelling whose white space is single spaces stands in the
+    reading where it stands there (its places are taken back through the map and confirmed). A spelling with other white
+    space (a line break, a tab, two spaces) is in a trie of its own (raw), walked in the reading in lower case when it
+    holds any. Replaced as a whole by clear()."""
+
+    __slots__ = ("text", "kinds", "raw", "raw_kinds", "joined", "joined_folded", "searched")
+
+    def __init__(self) -> None:
+        self.text = _Trie()
+        self.kinds: List[Tuple[Any, ...]] = []
+        self.raw = _Trie()
+        self.raw_kinds: List[Tuple[Any, ...]] = []
+        self.joined = _Trie()
+        self.joined_folded = _Trie()
+        # the values whose spellings are in text (a local value that the application tags later keeps them)
+        self.searched: Set[str] = set()
+
+    def spell(self, key: str, kind: Tuple[Any, ...]) -> None:
+        # (white space at either end would be read from the start of its run in the white-space reading)
+        if _SPACE_AT_END.search(key) or any(m.group(0) != " " for m in _SPACES.finditer(key)):
+            self.raw_kinds.append(kind)
+            self.raw.add(key)
+            return
+        self.kinds.append(kind)
+        self.text.add(key)
+
+    def searchable(self, k: _Known) -> None:
+        if k.entry.value in self.searched:
+            return
+        self.searched.add(k.entry.value)
+        if k.caseless:
+            self.spell(k.lower, (_CASELESS, k))
+        else:
+            self.spell(_ascii_lower(k.read), (_AS_READ, k, k.read))
+        for u in k.uppers:
+            self.spell(_ascii_lower(u), (_AS_READ, k, u))
+
+    def form(self, form: Tuple[Any, ...]) -> Tuple[Any, ...]:
+        """A white-space form (entry, lines, fold, findable) in the index; the form with the id of its joined lines (or
+        None) as a fifth field."""
+        e, lines, fold, findable = form
+        joined = None
+        if len(lines) > 1 and not any(line.endswith(",") for line in lines):
+            joined = (self.joined_folded if fold else self.joined).add(" ".join(lines))
+        out = (e, lines, fold, findable, joined)
+        # (a folded form's lines are in lower case already)
+        if fold:
+            self.spell(lines[0], (_FOLDED, out))
+        else:
+            self.spell(_ascii_lower(lines[0]), (_AS_PLAIN, out, lines[0]))
+        return out
 
 
 class _Search:
-    """What Vault.find reads, copied once per change of the vault (immutable): the known values in the order they were
-    added, when each was added, the numbers and dates, the values with white space (their lines), and, made when a short
-    text is first searched, the index of the first two characters of each spelling searched for."""
+    """What Vault.find reads, copied once per change of the vault (immutable but for its memo): the known values in the
+    order they were added, when each was added, the numbers and dates, the values with white space (their lines), the
+    search index with how many of its spellings this version holds, and the memo: what find has read of the last
+    _MEMO_MAX texts (their readings, the places of the index's spellings, the hits of each kind of search)."""
 
-    __slots__ = ("version", "known", "age", "numbers", "dates", "spaced", "_index")
+    __slots__ = ("version", "known", "age", "numbers", "dates", "spaced", "index", "limits", "memo", "lock")
 
-    def __init__(self, version: int, known: List[_Known], age: Dict[str, int], numbers: Dict[str, "VaultEntry"], dates: Dict[str, "VaultEntry"], spaced: List[Any]) -> None:
+    def __init__(self, version: int, known: List[_Known], age: Dict[str, int], numbers: Dict[str, "VaultEntry"], dates: Dict[str, "VaultEntry"], spaced: List[Any], index: _Index) -> None:
         self.version = version
         self.known = known
         self.age = age
         self.numbers = numbers
         self.dates = dates
         self.spaced = spaced
-        self._index: Optional[Tuple[Any, ...]] = None
+        self.index = index
+        self.limits = (len(index.text.spellings), len(index.joined.spellings), len(index.joined_folded.spellings), len(index.raw.spellings))
+        self.memo: List[Dict[str, Any]] = []
+        self.lock = threading.Lock()
 
-    def index(self) -> Tuple[Any, ...]:
-        """(in the reading as written, in its ASCII lower case, always) for the known values and (in the white-space
-        reading, in its ASCII lower case, always) for the spaced ones: each maps the first two characters of a spelling
-        to the positions of the values that have it; "always" holds the positions of spellings shorter than two."""
-        if self._index is None:
-            by_read: Dict[str, List[int]] = {}
-            by_lower: Dict[str, List[int]] = {}
-            always: List[int] = []
+    def read(self, text: str) -> Dict[str, Any]:
+        """What find has read of text at this version: made, or taken from the memo (the most recently used last)."""
+        with self.lock:
+            memo = self.memo
+            for i in range(len(memo) - 1, -1, -1):
+                m = memo[i]
+                if m["text"] == text:
+                    if i != len(memo) - 1:
+                        del memo[i]
+                        memo.append(m)
+                    return m
+        r, rmap = vault_reading(text)
+        m = {"text": text, "r": r, "rmap": rmap, "hits": {}}
+        with self.lock:
+            memo = self.memo
+            memo.append(m)
+            if len(memo) > _MEMO_MAX:
+                del memo[0]
+            held = sum(len(x["text"]) for x in memo)
+            while len(memo) > 1 and held > _MEMO_CHARS:
+                held -= len(memo[0]["text"])
+                del memo[0]
+        return m
 
-            def put(index: Dict[str, List[int]], s: str, j: int, short: List[int]) -> None:
-                if len(s) < 2:
-                    short.append(j)
+
+Hit = Tuple[int, int, str, str, int]
+
+
+def _places_of(r: str, rmap: Optional[Sequence[int]]) -> Tuple[Any, Any]:
+    """Where a place of the reading r is in the text, and where a hit that ends there ends in it."""
+    at = (lambda i: i) if rmap is None else rmap.__getitem__
+    at_end = (lambda i: i) if rmap is None else (lambda i: _end_in(rmap, i))
+    return at, at_end
+
+
+def _dates_and_numbers(state: _Search, r: str, at: Any, at_end: Any, loose: bool, hits: List[Hit]) -> None:
+    """The hits of find with variants that are dates in a Python repr or call and numbers in another spelling."""
+    age = state.age
+    if state.dates:
+        # a date in a Python repr or call ("datetime.date(1990, 1, 2)", which LangChain writes for a tool's date with
+        # str()): its year, month and day are that date
+        for m in _DATE_CALL.finditer(r):
+            if m.start() > 0 and _is_word(r[m.start() - 1]):
+                continue
+            e = state.dates.get(f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}")
+            if e is not None:
+                hits.append((at(m.start(1)), at_end(_widen(r, m.end())), e.label, e.value, age.get(e.value, 0)))
+    if state.numbers:
+        # a number in another spelling: every number in the text, in its plain form
+        for m in _NUMBERS.finditer(r):
+            start, end = m.span()
+            # a minus sign belongs to the number unless it joins it to what stands before ("010-1234")
+            if start > 0 and r[start - 1] == "-" and not (start > 1 and _is_word(r[start - 2])):
+                start -= 1
+            written = r[start:end]
+            if not _NUMBER_ONLY.fullmatch(written):
+                continue
+            plain = plain_number(written)
+            e = state.numbers.get(plain)
+            # one rule for a sign: a number whose plain form without its minus sign is a known value is that value,
+            # and the sign stays outside ("-4.524e3" and "-4524" for a known 4524 both become "-[ID_NUMBER_1]")
+            if e is None and plain.startswith("-"):
+                e = state.numbers.get(plain[1:])
+                start += 1
+            if e is None or r[start:end] == e.value:
+                continue
+            # (where a number stands on its own, by the edges of every other value: not "café4.524e3", not
+            # "4.524e3.1")
+            if loose or (len(plain.replace("-", "")) >= 3 and _at_edges(r, start, end, r[start:end])):
+                hits.append((at(start), at_end(_widen(r, end)), e.label, e.value, age.get(e.value, 0)))
+
+
+def _spaced_hits(state: _Search, text: str, plain: str, where: Optional[Sequence[int]], at: Any, at_end: Any, loose: bool, hits: List[Hit], found: List[Tuple[Any, ...]]) -> None:
+    """The hits of the white-space forms: found holds, for each form (entry, lines, fold, findable) whose first line
+    stands in its hay (the white-space reading, in ASCII lower case for a folded form), the hay, the places of the first
+    line in it and, for a form of several lines with no line that ends with a comma, the places of its lines joined by
+    " " in the joined hay."""
+    age = state.age
+    pat = at if where is None else (lambda i: at(where[i]))
+    pat_end = at_end if where is None else (lambda i: at_end(where[i]))
+    for (e, lines, _fold, _findable), hay, starts, joined_starts in found:
+        places = list(hay.places(lines, starts, joined_starts))
+        # (where the value is written as it is, the search above has it: a long value at many places is looked for in
+        # the text once, the places of a value otherwise one by one; the same places either way)
+        once = len(e.value) > _SHORT_NEEDLE and len(places) * len(e.value) > len(text)
+        as_written: Optional[Set[int]] = None
+        for i, end in places:
+            start, stop = pat(i), pat_end(end)
+            same = stop - start == len(e.value)
+            if same:
+                if once:
+                    if as_written is None:
+                        as_written = set(_occurrences(text, e.value))
+                    same = start in as_written
                 else:
-                    index.setdefault(s[:2], []).append(j)
-
-            for j, k in enumerate(self.known):
-                if k.caseless:
-                    put(by_lower, k.lower, j, always)
-                else:
-                    put(by_read, k.read, j, always)
-                for u in k.uppers:
-                    put(by_read, u, j, always)
-            plain: Dict[str, List[int]] = {}
-            folded: Dict[str, List[int]] = {}
-            plain_always: List[int] = []
-            for j, (_e, lines, fold, _findable) in enumerate(self.spaced):
-                put(folded if fold else plain, lines[0], j, plain_always)
-            self._index = (by_read, by_lower, always, plain, folded, plain_always)
-        return self._index
+                    same = text.startswith(e.value, start)
+            # (the edges read the first and the last character, and whether the value is a number or a date, which a
+            # value with white space in it never is: no copy of it at every place)
+            if not same and (loose or _at_edges(plain, i, end, plain[i] + " " + plain[end - 1])):
+                hits.append((start, pat_end(_widen(plain, end)), e.label, e.value, age.get(e.value, 0)))
 
 
-def _candidates(index: Dict[str, List[int]], text: Optional[str], into: Set[int]) -> None:
-    """The positions of index whose first two characters stand in text, added to into."""
-    if text is None or not index:
-        return
-    for g in _grams(text):
-        found = index.get(g)
-        if found is not None:
-            into.update(found)
+def _each_value(state: _Search, text: str, loose: bool, variants: bool) -> List[Hit]:
+    """The hits of find before they are sorted and merged, looking for each known value in turn with str.find (the
+    search before 1.7.3, kept for a vault of few values and a long text)."""
+    hits: List[Hit] = []
+    age = state.age
+    # the text as the vault reads it (full-width ASCII as ASCII, NFC), searched for each value as the vault reads it
+    r, rmap = vault_reading(text)
+    at, at_end = _places_of(r, rmap)
+    lower: Optional[str] = None
+    for k in state.known:
+        if not loose and not k.findable:
+            continue
+        e = k.entry
+
+        # (a hit takes in what joins its last character, so that it never ends inside a grapheme cluster; v is the
+        # spelling found, which the text holds there in this case or, for the caseless part, in another ASCII case: the
+        # edges read the same of both, and it is not cut out of the text again at every place)
+        def take(i: int, v: str) -> None:
+            if loose or _at_edges(r, i, i + len(v), v, variants):
+                hits.append((at(i), at_end(_widen(r, i + len(v))), e.label, e.value, age.get(e.value, 0)))
+
+        if k.caseless:
+            # the caseless part in any ASCII case, the rest as it is written
+            if lower is None:
+                lower = _ascii_lower(r)
+            i = lower.find(k.lower)
+            if i >= 0:
+                for i in _followed_by(_occurrences(lower, k.lower, i), r, k.caseless, k.read[k.caseless :]):
+                    take(i, k.read)
+        else:
+            i = r.find(k.read)
+            if i >= 0:
+                for i in _occurrences(r, k.read, i):
+                    take(i, k.read)
+        for u in k.uppers:
+            i = r.find(u)
+            if i >= 0:
+                for i in _occurrences(r, u, i):
+                    take(i, u)
+    if not variants:
+        return hits
+    _dates_and_numbers(state, r, at, at_end, loose, hits)
+    if state.spaced:
+        # white space written another way: the text with every run of white space as one space, and each value line by
+        # line; between two lines of a value stands white space, or a comma and white space ("12 Main St, Seoul")
+        plain, where = _space_reading(r)
+        plain_lower: Optional[str] = None
+        hays: Dict[bool, _Hay] = {}
+        found: List[Tuple[Any, ...]] = []
+        for form in state.spaced:
+            _e, lines, fold, findable = form
+            if not loose and not findable:
+                continue
+            if fold and plain_lower is None:
+                plain_lower = _ascii_lower(plain)
+            hay_text = plain_lower if fold else plain
+            assert hay_text is not None
+            # (a value whose first line is not in the text costs one str.find, as before 1.7.2)
+            first = hay_text.find(lines[0])
+            if first < 0:
+                continue
+            hay = hays.get(fold)
+            if hay is None:
+                hay = hays[fold] = _Hay(hay_text)
+            joined = None
+            if len(lines) > 1 and not any(line.endswith(",") for line in lines):
+                joined = _occurrences(hay.joined()[0], " ".join(lines))
+            found.append((form, hay, _occurrences(hay_text, lines[0], first), joined))
+        _spaced_hits(state, text, plain, where, at, at_end, loose, hits, found)
+    return hits
+
+
+#: The characters that join no value to what stands next to it: ASCII, neither a letter nor a digit, and none of "_.+-"
+#: (which can join a number or a word). A place between two of them is a known value's whole span in any reading.
+_PLAIN_SEP = frozenset(chr(c) for c in range(128) if not (chr(c).isalnum() or chr(c) in "_.+-"))
+
+
+def _found_tags(vault: "Vault") -> Callable[[str, str], str]:
+    """vault._tag_found for one pass over a text (since 1.7.3): a label and value asked for again while the vault's
+    version is unchanged get the answer they got, without a new look-up. _tag_found reads its two arguments and what
+    changes that version (the tables _add and _index fill), and a call that leaves the version as it was changed
+    nothing; the answers are kept for the pass only. The label is part of the key: a value the vault cannot number
+    (its family and the ones after it used up) is answered by its label ("[PERSON]", "[ORG]") and not added."""
+    seen: Dict[Tuple[str, str], str] = {}
+    at = [vault._version]
+
+    def tag_found(label: str, value: str) -> str:
+        if vault._version != at[0]:
+            seen.clear()
+            at[0] = vault._version
+        key = (label, value)
+        got = seen.get(key)
+        if got is None:
+            got = vault._tag_found(label, value)
+            if vault._version == at[0]:
+                seen[key] = got
+        return got
+
+    return tag_found
+
+
+def _walks_index(values: int, length: int) -> bool:
+    """Whether find walks the search index for a text of length characters with values known values (or looks for
+    each value on its own): the one test of find and Vault._find_reading."""
+    return values >= _GRAM_VALUES and (length <= _GRAM_TEXT or values >= _INDEX_VALUES)
+
+
+def _touches(left_out: List[Tuple[Any, ...]], ranges: List[List[Any]]) -> bool:
+    """Whether a place left out (start and end first, in any order) overlaps a range of _merged or another place left
+    out. Places that only meet are not merged by find."""
+    places = sorted((x[0], x[1]) for x in left_out)
+    j = 0
+    end = -1
+    for a, b in places:
+        if a < end:
+            return True
+        end = max(end, b)
+        while j < len(ranges) and ranges[j][1] <= a:
+            j += 1
+        if j < len(ranges) and ranges[j][0] < b:
+            return True
+    return False
+
+
+def _merged(found: List[Hit]) -> List[List[Any]]:
+    """The hits of find in order, overlapping known values merged ("Alex Kim" + "Kim Lee") into [start, end, label of
+    the first, value]; the value of a merged hit is None, cut from the text once, when all of it is known."""
+    hits = sorted(found, key=lambda h: (h[0], -h[1], h[4]))
+    ranges: List[List[Any]] = []
+    for start, end, label, value, _age in hits:
+        if ranges and start < ranges[-1][1]:
+            if end > ranges[-1][1]:
+                ranges[-1][1] = end
+                ranges[-1][3] = None
+        else:
+            ranges.append([start, end, label, value])
+    return ranges
+
+
+def _index_hits(
+    state: _Search, read: Dict[str, Any], text: str, loose: bool, variants: bool, skip: Optional[Tuple[Any, Any, Any]] = None
+) -> List[Hit]:
+    """The hits of find before they are sorted and merged, from one walk of the text's white-space reading in ASCII
+    lower case through the search index (and one walk of the reading in lower case when the index holds a spelling with
+    other white space): what _each_value finds, from the places the index gives (a spelling that is not in the text gave
+    no hit there and is not visited here). skip, for Vault._find_reading: (where each place of this reading is in the
+    text, the keys (text start, text end, label, value) to leave out, the list the places left out are put in)."""
+    hits: List[Hit] = []
+    age = state.age
+    index = state.index
+    limit, limit_joined, limit_folded, limit_raw = state.limits
+    r = read["r"]
+    at, at_end = _places_of(r, read["rmap"])
+    got = read.get("plain")
+    if got is None:
+        got = read["plain"] = _space_reading(r)
+    plain, where = got
+    plain_lower = read.get("plain_lower")
+    if plain_lower is None:
+        plain_lower = read["plain_lower"] = _ascii_lower(plain)
+    places = read.get("places")
+    if places is None:
+        places = read["places"] = index.text.places(plain_lower, limit)
+
+    def lower_r() -> str:
+        lower = read.get("lower")
+        if lower is None:
+            lower = read["lower"] = plain_lower if where is None else _ascii_lower(r)
+        return lower
+
+    def take(k: _Known, i: int, v: str) -> None:
+        if loose or _at_edges(r, i, i + len(v), v, variants):
+            e = k.entry
+            hits.append((at(i), at_end(_widen(r, i + len(v))), e.label, e.value, age.get(e.value, 0)))
+
+    # (a place left out: between plain separators in a reading without a map of its own, so its hit would be exactly
+    # [i, i + n) of the reading, and that hit's key is one skip names)
+    in_text, leave, left_out = skip if skip is not None and read["rmap"] is None else (None, None, None)
+    n_r = len(r)
+
+    def shared(k: _Known, i: int, v: str) -> bool:
+        # (a place left out is kept as (start, end, spelling, label, value): what take would read of it)
+        if leave is None:
+            return False
+        j = i + len(v)
+        if (i > 0 and r[i - 1] not in _PLAIN_SEP) or (j < n_r and r[j] not in _PLAIN_SEP):
+            return False
+        e = k.entry
+        if (in_text[i], in_text[j], e.label, e.value) in leave:
+            left_out.append((i, j, v, e.label, e.value))
+            return True
+        return False
+
+    def spellings(kinds: List[Tuple[Any, ...]], found: Dict[int, List[int]], mapped: bool) -> None:
+        """The reading of a value without a caseless part and its capitals (each confirmed as written), and the caseless
+        part of a value in any ASCII case, its rest as it is written. mapped: the places are of the white-space reading,
+        taken back to the reading (a spelling of single spaces stands in the reading only where they are single there:
+        confirmed)."""
+        for x, ps in found.items():
+            kind = kinds[x]
+            if kind[0] == _AS_READ:
+                k, spelling = kind[1], kind[2]
+                if loose or k.findable:
+                    for i in _confirm([where[p] for p in ps] if mapped else ps, r, spelling):
+                        if not shared(k, i, spelling):
+                            take(k, i, spelling)
+            elif kind[0] == _CASELESS:
+                k = kind[1]
+                if loose or k.findable:
+                    at_r = _confirm([where[p] for p in ps], lower_r(), k.lower) if mapped else ps
+                    for i in _followed_by(at_r, r, k.caseless, k.read[k.caseless :]):
+                        if not shared(k, i, k.read):
+                            take(k, i, k.read)
+
+    spellings(index.kinds, places, where is not None)
+    if limit_raw:
+        raw = read.get("raw_places")
+        if raw is None:
+            raw = read["raw_places"] = index.raw.places(lower_r(), limit_raw)
+        spellings(index.raw_kinds, raw, False)
+    if not variants:
+        return hits
+    _dates_and_numbers(state, r, at, at_end, loose, hits)
+    if state.spaced:
+        kinds = index.kinds
+        plain_places = places
+        hays = read.setdefault("hays", {})
+        joined_places = read.setdefault("joined", {})
+        found: List[Tuple[Any, ...]] = []
+        for x, where_plain in plain_places.items():
+            kind = kinds[x]
+            if kind[0] == _AS_PLAIN:
+                form = kind[1]
+                starts = _confirm(where_plain, plain, kind[2])
+            elif kind[0] == _FOLDED:
+                form, starts = kind[1], where_plain
+            else:
+                continue
+            e, lines, fold, findable, joined = form
+            if not starts or (not loose and not findable):
+                continue
+            hay = hays.get(fold)
+            if hay is None:
+                hay = hays[fold] = _Hay(plain_lower if fold else plain)
+            joined_starts = None
+            if joined is not None:
+                every = joined_places.get(fold)
+                if every is None:
+                    trie = index.joined_folded if fold else index.joined
+                    every = joined_places[fold] = trie.places(hay.joined()[0], limit_folded if fold else limit_joined)
+                joined_starts = every.get(joined, [])
+            found.append(((e, lines, fold, findable), hay, starts, joined_starts))
+        _spaced_hits(state, text, plain, where, at, at_end, loose, hits, found)
+    return hits
 
 
 #: A value of at most this many characters is looked for again after each place where it starts (each step costs at most
@@ -788,21 +1403,35 @@ class _Hay:
             starts = self._starts[line] = set(_occurrences(self.text, line))
         return at in starts
 
-    def places(self, lines: List[str], first: int) -> Iterable[Tuple[int, int]]:
+    def joined(self) -> Tuple[str, List[int]]:
+        """The text with every ", " as " " (made once), and where each space that was ", " is in it."""
+        if self._joined is None:
+            parts = self.text.split(", ")
+            commas: List[int] = []  # where each space that was ", " is in the joined text
+            at = -1
+            for part in parts[:-1]:
+                at += len(part) + 1
+                commas.append(at)
+            self._joined = (" ".join(parts), commas)
+        return self._joined
+
+    def places(self, lines: List[str], starts: List[int], joined_starts: Optional[List[int]] = None) -> Iterable[Tuple[int, int]]:
         """(start, end) of every place where lines stand one after another in the text, as _lines_at reads them (between
         two lines a space, or a comma and a space), in time linear in the text and the lines. Where no line ends with a
         comma, each line stands where " ".join(lines) does in the text with every ", " as " ", unless a space inside a
         line was a comma and a space there: only the spaces between lines may be either. A long value that repeats
         itself is then found in one pass, and only a place whose part of the text has a comma and a space looks at
-        them. first: where the first line first starts in the text."""
+        them. starts: every place where the first line starts in the text, in order; joined_starts, for a value of
+        several lines where no line ends with a comma: every place where " ".join(lines) starts in the joined text
+        (joined())."""
         text = self.text
         if len(lines) == 1:
-            for i in _occurrences(text, lines[0], first):
+            for i in starts:
                 yield i, i + len(lines[0])
             return
         if any(line.endswith(",") for line in lines):
             # (a line that ends with a comma takes the comma of a comma and a space: line by line, as _lines_at)
-            for i in _occurrences(text, lines[0], first):
+            for i in starts:
                 end = i + len(lines[0])
                 for line in lines[1:]:
                     nxt = end + 2 if text.startswith(", ", end) else end + 1 if text.startswith(" ", end) else -1
@@ -813,15 +1442,7 @@ class _Hay:
                 if end >= 0:
                     yield i, end
             return
-        if self._joined is None:
-            parts = text.split(", ")
-            commas: List[int] = []  # where each space that was ", " is in the joined text
-            at = -1
-            for part in parts[:-1]:
-                at += len(part) + 1
-                commas.append(at)
-            self._joined = (" ".join(parts), commas)
-        joined, commas = self._joined
+        _, commas = self.joined()
         value = " ".join(lines)
         between: Set[int] = set()  # where the spaces between two lines are in value
         at = -1
@@ -829,7 +1450,7 @@ class _Hay:
             at += len(line) + 1
             between.add(at)
         m = len(value)
-        for j in _occurrences(joined, value):
+        for j in joined_starts or ():
             lo = bisect.bisect_left(commas, j)
             hi = bisect.bisect_left(commas, j + m)
             if all(commas[k] - j in between for k in range(lo, hi)):
@@ -844,6 +1465,13 @@ def _commaless(plain: str) -> str:
 def _space_reading(text: str) -> Tuple[str, Optional[Sequence[int]]]:
     """text with every run of white space as one space, and where each of its characters starts in text (None: the
     text itself)."""
+    if _NATIVE_SPACES is not None:
+        # (the same reading from C; its map is a _core.Map, read like the array("i") below by index, two bytes a place
+        # where they fit)
+        got = _NATIVE_SPACES(text)
+        if got is None:
+            return text, None
+        return got[0], got[1]
     out: List[str] = []
     where = array("i")  # (4 bytes a place)
     pos = 0
@@ -1276,6 +1904,13 @@ def escaped_readings(text: str, reach: Optional[int] = None) -> List[Any]:
     more readings of it; a text with escapes everywhere is read whole. Full-width ASCII is read as ASCII before any step
     ("kim％40example.com"). A reading can be wrong (in "C:\\new" there is no line break, in "1+1" no space): readings
     are only used to find more to mask, never less."""
+    if _NATIVE_READINGS is not None:
+        # (the same readings from C; each map is a _core.Map, read like the array("i") below by index, len, bisect and
+        # iteration, two bytes a place where they fit: the maps of every reading of a call are alive at once)
+        got_native = _NATIVE_READINGS(text, reach)
+        if reach is None:
+            return got_native
+        return [(r[0], r[1], text, (r[2], r[3])) for r in got_native]
     # (full-width ASCII is read as ASCII before the escapes are, so that an escape written with full-width characters
     # is read too: "kim％40example.com" as "kim%40example.com". One character stands for one, so a place in the
     # narrowed text is the same place in the text)
@@ -1303,7 +1938,7 @@ def escaped_readings(text: str, reach: Optional[int] = None) -> List[Any]:
         start = _number_start(t, _step_over(t, core[0], reach, True), floor)
         stop = _number_end(t, _step_over(t, core[1], reach, False), max(core[1], parts[j + 1][0]) if j + 1 < len(parts) else len(t))
         for r, where in _readings_of(t[start:stop]):
-            out.append((r, where if start == 0 else array("i", (x + start for x in where)), text, core))
+            out.append((r, where if start == 0 else array("i", map(start.__add__, where)), text, core))
         floor = start
         i = j + 1
     return out
@@ -1377,11 +2012,12 @@ def apply_vault_ranges(
             pos = to
 
     with vault._lock:
+        tag_found = _found_tags(vault)
         for a, b, label, value in ranges:
             if b <= pos or a >= b:
                 continue
             gap(max(pos, a))
-            tag = vault._tag_found(label, value)
+            tag = tag_found(label, value)
             tags.append(tag)
             out.append(tag)
             pos = max(pos, b)
@@ -1456,15 +2092,9 @@ def replace_json_strings(text: str, tokens: List[JsonToken], values: List[str]) 
 
 
 def _map_strings(value: Any, f) -> Any:
-    if isinstance(value, str):
-        return f(value)
-    if isinstance(value, list):
-        return [_map_strings(v, f) for v in value]
-    if isinstance(value, tuple):
-        return tuple(_map_strings(v, f) for v in value)
-    if isinstance(value, dict):
-        return {k: _map_strings(v, f) for k, v in value.items()}
-    return value
+    """value with f applied to every string in it, through lists, tuples and dicts (built anew), in the order of the data
+    (_rebuilt: with a stack of its own since 1.7.3)."""
+    return _rebuilt(value, lambda x: f(x) if isinstance(x, str) else x, True)
 
 
 def apply_vault(
@@ -1492,6 +2122,7 @@ def apply_vault(
         out: List[str] = []
         tags: List[str] = []
         last = 0
+        tag_found = _found_tags(vault)
 
         def piece(start: int, end: int, label: str) -> None:
             nonlocal last
@@ -1502,7 +2133,7 @@ def apply_vault(
             if original.strip() == "":
                 out.append(original)  # only white space was left between kept placeholders
             else:
-                tag = vault._tag_found(label, original)
+                tag = tag_found(label, original)
                 tags.append(tag)
                 out.append(tag)
             last = end
@@ -1575,6 +2206,8 @@ class Vault:
         # what find reads, copied once per change (_search): the change count it was copied at
         self._version = 0
         self._search_state: Optional[_Search] = None
+        # every spelling find searches for, in one trie (since 1.7.3; _Index)
+        self._search_index = _Index()
         self._age: Dict[str, int] = {}
         self._by_tag: Dict[str, VaultEntry] = {}
         self._counters: Dict[str, int] = {}
@@ -1634,7 +2267,9 @@ class Vault:
             if restore_only:
                 # (searched for only where every known value is, whatever its length: model text without a record)
                 self._local.add(e.value)
-                self._known[e.value] = _known_of(e)
+                k = _known_of(e)
+                self._known[e.value] = k
+                self._search_index.searchable(k)
             else:
                 self._index(e)
         self._counters[m.group(1)] = max(self._counters.get(m.group(1), 0), int(m.group(2)))
@@ -1648,6 +2283,7 @@ class Vault:
             self._by_date[e.value] = e
         k = _known_of(e)
         self._known[e.value] = k
+        self._search_index.searchable(k)
         self._by_read.setdefault(k.read, k)
         for u in k.uppers:
             self._by_upper.setdefault(u, k)
@@ -1671,6 +2307,8 @@ class Vault:
                 if upper and (not fold or [_ascii_lower(x) for x in upper] != lines):
                     forms.append((e, upper, False, k.findable))
             self._spaced[e.value] = forms
+            for f in forms:
+                self._search_index.form(f)
             for _, form, form_fold, _ in forms:
                 self._by_spelling.setdefault(_ascii_lower(_commaless(" ".join(form))), []).append((e, form, form_fold))
 
@@ -1842,6 +2480,7 @@ class Vault:
                 dict(self._by_number),
                 dict(self._by_date),
                 [f for forms in self._spaced.values() for f in forms],
+                self._search_index,
             )
             self._search_state = state
         return state
@@ -1858,153 +2497,49 @@ class Vault:
         ("8.21023456789e11" for 821023456789). The hit then carries the known value, not the text that was found."""
         # (start, end, label, value, when the value was added: where two values are found on the same part of a text,
         # one as it is written and one in another spelling, the older one goes first, so a value keeps its placeholder)
-        hits: List[Tuple[int, int, str, str, int]] = []
         with self._lock:
             state = self._search()
-        known = state.known
-        age = state.age
-        numbers = state.numbers if variants else {}
-        dates = state.dates if variants else {}
-        spaced = state.spaced if variants else []
-        if not known:
+        n = len(state.known)
+        if not n:
             return []
-        # the text as the vault reads it (full-width ASCII as ASCII, NFC), searched for each value as the vault reads it
-        r, rmap = vault_reading(text)
-        at = (lambda i: i) if rmap is None else rmap.__getitem__
-        at_end = (lambda i: i) if rmap is None else (lambda i: _end_in(rmap, i))  # (where a hit ends)
-        lower: Optional[str] = None
-        # a short text: only the values whose spellings start with two characters that stand in it (the same hits)
-        index = state.index() if len(r) <= _GRAM_TEXT and len(known) >= _GRAM_VALUES else None
-        searched: Iterable[_Known] = known
-        if index is not None:
-            by_read, by_lower, always = index[0], index[1], index[2]
-            chosen: Set[int] = set(always)
-            _candidates(by_read, r, chosen)
-            if by_lower:
-                lower = _ascii_lower(r)
-                _candidates(by_lower, lower, chosen)
-            searched = [known[j] for j in sorted(chosen)]
-        for k in searched:
-            if not loose and not k.findable:
-                continue
-            e = k.entry
+        # (_walks_index written out: find runs once for each string of a document, and the call costs a few per cent
+        # on many short strings; test_vault_readings_shared.py checks that the two agree)
+        if n >= _GRAM_VALUES and (len(text) <= _GRAM_TEXT or n >= _INDEX_VALUES):
+            # one walk of the text through the search index; the memo keeps what was read of the last texts
+            read = state.read(text)
+            found = read["hits"].get((loose, variants))
+            if found is None:
+                found = read["hits"][(loose, variants)] = _index_hits(state, read, text, loose, variants)
+        else:
+            found = _each_value(state, text, loose, variants)
+        return [VaultHit(a, b, label, text[a:b] if value is None else value) for a, b, label, value in _merged(found)]
 
-            # (a hit takes in what joins its last character, so that it never ends inside a grapheme cluster; v is the
-            # spelling found, which the text holds there in this case or, for the caseless part, in another ASCII case:
-            # the edges read the same of both, and it is not cut out of the text again at every place)
-            def take(i: int, v: str) -> None:
-                if loose or _at_edges(r, i, i + len(v), v, variants):
-                    hits.append((at(i), at_end(_widen(r, i + len(v))), e.label, e.value, age.get(e.value, 0)))
-
-            if k.caseless:
-                # the caseless part in any ASCII case, the rest as it is written
-                if lower is None:
-                    lower = _ascii_lower(r)
-                i = lower.find(k.lower)
-                if i >= 0:
-                    for i in _followed_by(_occurrences(lower, k.lower, i), r, k.caseless, k.read[k.caseless :]):
-                        take(i, k.read)
-            else:
-                i = r.find(k.read)
-                if i >= 0:
-                    for i in _occurrences(r, k.read, i):
-                        take(i, k.read)
-            for u in k.uppers:
-                i = r.find(u)
-                if i >= 0:
-                    for i in _occurrences(r, u, i):
-                        take(i, u)
-        if dates:
-            # a date in a Python repr or call ("datetime.date(1990, 1, 2)", which LangChain writes for a tool's date with
-            # str()): its year, month and day are that date
-            for m in _DATE_CALL.finditer(r):
-                if m.start() > 0 and _is_word(r[m.start() - 1]):
-                    continue
-                e = dates.get(f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}")
-                if e is not None:
-                    hits.append((at(m.start(1)), at_end(_widen(r, m.end())), e.label, e.value, age.get(e.value, 0)))
-        if spaced:
-            # white space written another way: the text with every run of white space as one space, and each value
-            # line by line; between two lines of a value stands white space, or a comma and white space
-            # ("12 Main St, Seoul")
-            plain, where = _space_reading(r)
-            pat = at if where is None else (lambda i: at(where[i]))
-            pat_end = at_end if where is None else (lambda i: at_end(where[i]))
-            plain_lower: Optional[str] = None
-            forms: Iterable[Any] = spaced
-            if index is not None:
-                by_plain, by_folded, plain_always = index[3], index[4], index[5]
-                picked: Set[int] = set(plain_always)
-                _candidates(by_plain, plain, picked)
-                if by_folded:
-                    plain_lower = _ascii_lower(plain)
-                    _candidates(by_folded, plain_lower, picked)
-                forms = [spaced[j] for j in sorted(picked)]
-            hays: Dict[bool, _Hay] = {}
-            for e, lines, fold, findable in forms:
-                if not loose and not findable:
-                    continue
-                if fold and plain_lower is None:
-                    plain_lower = _ascii_lower(plain)
-                hay_text = plain_lower if fold else plain
-                assert hay_text is not None
-                # (a value whose first line is not in the text costs one str.find, as before 1.7.2)
-                first = hay_text.find(lines[0])
-                if first < 0:
-                    continue
-                hay = hays.get(fold)
-                if hay is None:
-                    hay = hays[fold] = _Hay(hay_text)
-                # (where the value is written as it is, the search above has it: for a long value, every such place at
-                # once)
-                as_written: Optional[Set[int]] = None
-                for i, end in hay.places(lines, first):
-                    start, stop = pat(i), pat_end(end)
-                    same = stop - start == len(e.value)
-                    if same and len(e.value) <= _SHORT_NEEDLE:
-                        same = text.startswith(e.value, start)
-                    elif same:
-                        if as_written is None:
-                            as_written = set(_occurrences(text, e.value))
-                        same = start in as_written
-                    # (the edges read the first and the last character, and whether the value is a number or a date,
-                    # which a value with white space in it never is: no copy of it at every place)
-                    if not same and (loose or _at_edges(plain, i, end, plain[i] + " " + plain[end - 1])):
-                        hits.append((start, pat_end(_widen(plain, end)), e.label, e.value, age.get(e.value, 0)))
-        if numbers:
-            # a number in another spelling: every number in the text, in its plain form
-            for m in _NUMBERS.finditer(r):
-                start, end = m.span()
-                # a minus sign belongs to the number unless it joins it to what stands before ("010-1234")
-                if start > 0 and r[start - 1] == "-" and not (start > 1 and _is_word(r[start - 2])):
-                    start -= 1
-                written = r[start:end]
-                if not _NUMBER_ONLY.fullmatch(written):
-                    continue
-                plain = plain_number(written)
-                e = numbers.get(plain)
-                # one rule for a sign: a number whose plain form without its minus sign is a known value is that value,
-                # and the sign stays outside ("-4.524e3" and "-4524" for a known 4524 both become "-[ID_NUMBER_1]")
-                if e is None and plain.startswith("-"):
-                    e = numbers.get(plain[1:])
-                    start += 1
-                if e is None or r[start:end] == e.value:
-                    continue
-                # (where a number stands on its own, by the edges of every other value: not "café4.524e3", not
-                # "4.524e3.1")
-                if loose or (len(plain.replace("-", "")) >= 3 and _at_edges(r, start, end, r[start:end])):
-                    hits.append((at(start), at_end(_widen(r, end)), e.label, e.value, age.get(e.value, 0)))
-        hits.sort(key=lambda h: (h[0], -h[1], h[4]))
-        # overlapping known values are merged ("Alex Kim" + "Kim Lee"); the value of a merged hit is cut once, when all
-        # of it is known
-        ranges: List[List[Any]] = []
-        for start, end, label, value, _age in hits:
-            if ranges and start < ranges[-1][1]:
-                if end > ranges[-1][1]:
-                    ranges[-1][1] = end
-                    ranges[-1][3] = None
-            else:
-                ranges.append([start, end, label, value])
+    def _find_reading(self, text: str, loose: bool, skip: Tuple[Any, Any, List[Tuple[Any, ...]]]) -> Optional[List[VaultHit]]:
+        """For redact_readings (since 1.7.3): find with variants on a reading of a text, without the places that
+        _index_hits leaves out for skip (where the reading's places are in the text, the keys to leave out, a list for
+        the places left out). When a place left out touches (overlaps) a hit of the reading or another place left out,
+        find's merge could let another hit win there, so the places left out are taken as take takes them (word edges,
+        the end moved past what joins it) and merged with the rest: the hits of find, without a second walk. None, so
+        that the caller runs find, when find would not walk the search index or already holds this reading's hits.
+        find's memo of hits is not written."""
+        left_out = skip[2]
+        del left_out[:]
+        with self._lock:
+            state = self._search()
+        if not _walks_index(len(state.known), len(text)):
+            return None
+        read = state.read(text)
+        if (loose, True) in read["hits"]:
+            return None
+        found = _index_hits(state, read, text, loose, True, skip)
+        ranges = _merged(found)
+        if left_out and _touches(left_out, ranges):
+            # (only a reading without a vault map leaves places out: its places are the text's, as take reads them)
+            r, age = read["r"], state.age
+            for i, j, v, label, value in left_out:
+                if loose or _at_edges(r, i, j, v, True):
+                    found.append((i, _widen(r, j), label, value, age.get(value, 0)))
+            ranges = _merged(found)
         return [VaultHit(a, b, label, text[a:b] if value is None else value) for a, b, label, value in ranges]
 
     def whole(self, text: str) -> Optional[VaultEntry]:
@@ -2141,6 +2676,7 @@ class Vault:
             self._counters.clear()
             self._replays.clear()
             self._local.clear()
+            self._search_index = _Index()
             self._generation += 1
             self._version += 1
             self._search_state = None

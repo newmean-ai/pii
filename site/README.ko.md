@@ -6,6 +6,12 @@
 
 - `/`: 데모(`js/playground`). `public/demo/`를 `<base href="/demo/">`와 함께 제공해 상대 경로가 그대로 풀립니다. 데모는
   기본 모델 파일 네 개를 `public/demo/models/`(페이지와 같은 CDN)에서 받고, 실패하면 Hugging Face에서 받습니다.
+  `/demo/`(데모의 옛 주소)는 `/`로 영구 이동(301)하고, `/demo/` 아래 파일은 그대로 제공합니다.
+- `/BingSiteAuth.xml`(`public/`): Bing 웹마스터 도구 소유 확인 파일, newmean.ai의 다른 사이트와 같은 파일.
+- `/robots.txt`, `/sitemap.xml`, `/llms.txt`(`public/`): 검색엔진과 AI 크롤러를 가리지 않고 `/api/` 말고는 모두 읽을 수
+  있습니다. sitemap에는 `/`와 `/results/`가 있습니다(`/mobile-bench/`는 `noindex`). `llms.txt`와 데모 끝 부분의 영어 소개 단락과 질문
+  (`js/playground/index.html`, 자바스크립트 없이 읽히도록 HTML에 있음)에는 npm·PyPI에 나간 릴리스의 사실만 README에서 가져와
+  적고, 별·다운로드 수는 넣지 않습니다. 릴리스마다 README와 맞춰 보고, 그 릴리스가 새로 공개하는 것을 보탭니다.
 - `/mobile-bench/?k=<공유 코드>`: 휴대폰 벤치마크(`js/experiments/phone-bench`). `/mobile-bench/models/` 아래 모델 파일과
   결과 API `/api/bench`에는 공유 코드(Worker 시크릿 `BENCH_KEY`)가 필요합니다. 끝난 실행은 D1 테이블 `bench_runs`
   (`schema.sql`)에 저장되며, 저장하는 값은 브라우저가 알려 주는 기기 정보와 측정값뿐이고 IP 주소나 다른 요청 메타데이터는

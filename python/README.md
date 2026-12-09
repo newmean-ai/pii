@@ -5,7 +5,10 @@ English | [한국어](https://github.com/newmean-ai/pii/blob/main/python/README.
 Detect and mask personal information in text **on your own machine**, before it is stored, logged or sent to an LLM. A
 small multilingual token-classification model (54 languages) runs in a C extension; no network after the first
 download, no dependencies. Python package of the npm package [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii):
-same models, same spans.
+same models, same spans. Adapters ([Integrations](#integrations)): the LangChain middleware masks messages before a
+prompt reaches OpenAI, Anthropic or any LLM; the LiteLLM guardrail masks in the proxy; Presidio gets the model's
+detections as a recognizer; and Langfuse masks what it passes to the mask function, before a trace is stored. With a
+vault, the LangChain middleware restores this call's placeholders, as the model wrote them, in the answer.
 
 ```bash
 pip install newmean-pii
@@ -118,10 +121,10 @@ fetch_model(size, variant=None, cache_dir=None)  # download and verify ahead of 
 
 - **Speed**: one thread on Apple M5 Pro, about 6.5 ms for a short text with nano and 10 ms with medium; a 1,000-token text
   takes 0.22 s (nano) to 0.35 s (medium) (arm64; since 1.5.0). Long texts are split into overlapping 256-token windows.
-  x86-64, one thread on an AMD EPYC 9V74 (a GitHub Actions `ubuntu-24.04` runner, 2026-11-25; 227 short texts of 40
-  tokens on average, and one text of 1,010 tokens): with `sse`, about 23 ms for a short text with nano and 35 ms with
-  medium, 0.63 s (nano) to 0.94 s (medium) for 1,000 tokens; with `avx2`, about 13 ms and 19 ms, 0.27 s to
-  0.41 s (a manylinux wheel of the 1.7.2 kernel, `sse` forced with `NEWMEAN_PII_KERNEL=sse`).
+  x86-64, one thread on an Intel Core i7-8700B (AVX2 and FMA, no AVX-512; a GitHub Actions `macos-15-intel` runner,
+  2026-12-09, the 1.7.3 wheel), one text of 2,978 characters (1,264 tokens): 1.23 s with `sse`, 0.61 s with `avx2` and
+  0.38 s with `avx2+fma` with nano; 1.70, 0.87 and 0.57 s with medium (`avx2` is the default there; `sse` and `avx2+fma` were set with
+  `NEWMEAN_PII_KERNEL`).
 - **Kernel**: `info()["build"]` names the matrix kernel the process runs. Kernels without `+fma` give the same logits bit
   for bit on every CPU, equal to the npm package's baseline WebAssembly build; `+fma` kernels fuse multiply and add, are
   faster, and differ from them in the last bits of the logits, so a span can differ in rare cases. arm64 runs `neon+fma`;
@@ -369,7 +372,9 @@ kept (known values of every label are still hidden).
 - A known value in the `name` of a `HumanMessage` or `ChatMessage` is sent as its placeholder without brackets
   (`PERSON_1`, a form providers accept there) and is never restored. Providers take only letters, digits, `_` and `-`
   there, so a known value of two or more words is also found joined (`Kim_Minsu`, `kim-minsu`, `KimMinsu` for
-  `Kim Minsu`); a one-word value is found as written.
+  `Kim Minsu`); a one-word value is found as written. So are model settings Google takes only of such characters,
+  `labels` (in lowercase, `person_1`), and Bedrock's `requestMetadata` and `request_metadata`, keys too; a number the
+  vault holds there fails the call.
 - Reasoning stays masked unless `restore_reasoning=True`. Reasoning the model wrote goes back to it exactly as written
   (providers sign it), also where it holds a value the vault learned later: the model wrote that value, so the provider
   had it. A JSON answer (structured output) gets its values back inside its strings, and so does the agent's
@@ -429,8 +434,11 @@ is data (`{"mcp_servers": {"[]": {"name": ...}}}`); no path keeps everything bel
   `generationConfig.thinkingConfig.thinkingBudget`, `generation_config.thinking_config.thinking_budget` and
   `thinking.budget_tokens` under `additionalModelRequestFields` and `additional_model_request_fields`. A string there is
   read.
-- JSON schemas, read as a tool's schema is (descriptions, titles and examples hidden; property names and `enum`,
-  `const`, `default` and `pattern` as written): `response_format.json_schema.schema`, `text.format.schema`,
+- JSON schemas, read as a tool's schema is (descriptions, titles and examples hidden; property names, types, `enum`,
+  `const`, `default`, `pattern`, `format`, `required`, numeric limits and references as written; the top title of
+  `response_format.json_schema.schema` as written too, since 1.7.3, for langchain-openai makes the response format's
+  name from it; since 1.7.3 a keyword JSON Schema does not have, such as `x-note`, is data, its strings, known numbers
+  and keys hidden): `response_format.json_schema.schema`, `text.format.schema`,
   `tools[].parameters`, `tools[].input_schema`, `tools[].function.parameters`, `functions[].parameters`,
   `responseSchema`, `response_schema`, `responseJsonSchema`, `response_json_schema`, `output_format.schema`,
   `outputFormat.schema`, `output_config.format.schema`, `outputConfig.format.schema`,
@@ -440,7 +448,11 @@ is data (`{"mcp_servers": {"[]": {"name": ...}}}`); no path keeps everything bel
 Settings are built into JSON first, as the messages are. In a field a provider defines, an object with no JSON form (a
 schema's class, an `httpx.Timeout`) stays as it is; in a setting no provider defines, in `extra_body`, in a system
 prompt, instructions or input, and in the application's maps (`metadata`, `labels`, `tags`, `variables`) wherever they
-stand, it fails the call. Tool names and schema property names stay as written. New values are not looked for in these fields: keep personal information out of them. When the messages of a call hold placeholders, the schema of the
+stand, it fails the call. Tool names and schema property names stay as written. So do the response format's name and
+the top title of its schema, which langchain-openai sends as that name (`response_format.json_schema.name`, the
+Responses API's `text.format.name`; since 1.7.3: 1.7.2 hid a known title there, and OpenAI refused the request), and the
+keys of the objects in a schema's `examples` (their strings and numbers are hidden): like tool names and property
+names, these are identifiers the provider requires, and an example's keys are the property names of its schema. New values are not looked for in these fields: keep personal information out of them. When the messages of a call hold placeholders, the schema of the
 response format goes to the model without `format` and `pattern` (a `datetime.date` field or a pattern cannot hold
 `[DATE_OF_BIRTH_1]`), and the agent parses and checks the answer with this call's values back. A model that cannot be
 copied for this (one that is not a pydantic chat model) fails the call when the response format holds a known value.
@@ -534,8 +546,9 @@ The middleware and `mask_documents` also find:
   its vault, so build one per conversation. The vault is not part of LangGraph's checkpointer: keep `to_json()` next to
   the conversation yourself.
 - The vault has no size limit. The middleware keeps a record of the 4,096 answers and tool calls used last (older ones
-  are then searched loosely: more masking, never less) and the model's spans for the last 256 texts. Tokens streamed
-  during a model call show the placeholders; the message the agent keeps has the values.
+  are then searched loosely: more masking, never less) and the detector's results for the texts of the last call and for
+  at most 256 other texts. Tokens streamed during a model call show the placeholders; the message the agent keeps has
+  the values.
 - Spans are kept per vault generation and detector settings (a result is kept only under the settings it ran with),
   and the vault is applied again on every call, so a value learned later also covers text masked before. A value
   learned from a text is masked wherever it occurs in that text on the first call, and what the model finds inside a
@@ -564,12 +577,17 @@ The middleware and `mask_documents` also find:
   of the OpenAI and Anthropic adapters. The extra asks for langchain 1.4.0 or later (1.6 took 1.0 or later). Earlier
   releases are not supported: the packaged tests do not run on 1.0.0, and this release was not checked on the releases
   between 1.0 and 1.4.
-- **Time.** The vault's work grows with the length of the text times the number of known values. Large data with
-  thousands of known values is slower. With 2,000 known values, 2,000 JSON rows (181 KB) took 1.8 s per call, 4,000
-  rows (362 KB) 3.5 to 3.8 s, 1 MB of prose 6.9 to 7.0 s, and 512 KB of nested encodings (percent and form encodings,
-  Unicode escapes, JSON in JSON) 13.8 to 14.2 s (vault work only, no model; the median of three calls, in each of two
-  runs, on an Apple M5 Pro with Python 3.14). A faster search, under 2 s per call for 1 MB with 2,000 known values in
-  every shape, is planned for 1.7.3.
+- **Time.** Since 1.7.3 the vault searches all its known values in one pass over a text, in the C extension. With
+  2,000 known values held in the vault before the call, every call on 1 MiB took at most 1.21 s, in each of six
+  shapes: prose, log lines, JSON text, JSON data, nested encodings (percent and form encodings, Unicode escapes, JSON in
+  JSON) and keys that are known values. The slowest median per shape: prose 0.11 s, log lines 0.14 s,
+  JSON text 1.16 s, JSON data 1.15 s, nested encodings 1.15 s, keys 0.89 s.
+  Holding the values takes time too: a new vault, its 2,000 `tag` calls and the first call, timed together, took at
+  most 1.30 s (JSON text, names). With 500, 1,000 and 2,000 mixed known values, 1 MiB of nested encodings took
+  1.08, 1.10 and 1.13 s (the median of three calls). Vault work only, no model: the LangChain
+  middleware with 2,000 names and with 2,000 mixed values (names in four scripts, e-mail addresses, phone numbers, id
+  numbers and postal addresses); ten calls each (two runs of five) on an Apple M5 Pro with Python 3.14.7,
+  2026-12-09.
 
 **LiteLLM proxy**: a guardrail that needs no second service. In `config.yaml`:
 

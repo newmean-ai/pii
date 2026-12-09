@@ -10,6 +10,7 @@
 - WebAssembly로 실행: SDK 자체 내장 엔진(기본, 약 13 KB) 또는 onnxruntime-web
 - 상업적 사용을 포함해 어떤 용도로도 무료
 - 같은 모델을 Python, iOS, Android, Flutter에서도 씀([설치](#설치))
+- 통합: Vercel AI SDK, LangChain과 LangChain.js, LiteLLM 프록시, Presidio, Langfuse([자주 묻는 질문](#자주-묻는-질문))
 
 ```bash
 npm install @newmean-ai/pii
@@ -31,8 +32,8 @@ const { text, spans } = await redactor.redact("My email is kim@example.com");
 |---|---|---|
 | 브라우저, Node.js | [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii) | `npm install @newmean-ai/pii` |
 | Python 3.9+ | [`newmean-pii`](https://pypi.org/project/newmean-pii/) | `pip install newmean-pii` |
-| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | `https://github.com/newmean-ai/pii` 추가, `1.7.2`부터 |
-| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.2")` |
+| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | `https://github.com/newmean-ai/pii` 추가, `1.7.3`부터 |
+| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.3")` |
 | Flutter, Dart | [`newmean_pii`](https://pub.dev/packages/newmean_pii) | `flutter pub add newmean_pii` |
 | Rust | [`newmean-pii`](https://crates.io/crates/newmean-pii) | `cargo add newmean-pii` |
 
@@ -85,6 +86,67 @@ create_redactor().redact_table(open("survey.csv", encoding="utf-8").read(), cont
 12.3%를 가립니다(크기별 수치는 [결과](#결과)). 그런 칸마다 모델을 한 번 더 부릅니다(표 모드의 약 2배 시간). 모든 패키지에
 표 모드가 있습니다(Swift, Kotlin, Dart: `detectTable`, `redactTable`; C: `pii_detect_table`).
 
+## 자주 묻는 질문
+
+### OpenAI나 Anthropic에 프롬프트가 가기 전에 개인정보를 가리려면?
+
+미들웨어를 더하세요. JavaScript는 Vercel AI SDK 미들웨어나 LangChain.js 에이전트 미들웨어, Python은 LangChain
+`PIIMiddleware`용 탐지기를 씁니다. 미들웨어는 앱 안에서, 정해 둔 역할의 메시지에서 탐지기가 찾은 것을 가립니다. LiteLLM
+프록시의 가드레일은 텍스트가 프록시에 닿은 뒤 프록시에서 가리며, 그 뒤의 모든 앱에 적용됩니다. 어떤 텍스트든 `redact`를
+직접 불러도 됩니다.
+
+```ts
+import { generateText, wrapLanguageModel } from "ai";
+import { openai } from "@ai-sdk/openai";
+import { piiMiddleware } from "@newmean-ai/pii/ai-sdk";
+
+const model = wrapLanguageModel({ model: openai("gpt-6.1"), middleware: piiMiddleware() });
+await generateText({ model, prompt: "Call Kim Minsu on 010-1234-5678" });
+// 제공자는 "Call [PERSON] on [PHONE]"을 받습니다
+```
+
+안내: [Vercel AI SDK](js/README.ko.md#vercel-ai-sdk) · [LangChain.js](js/README.ko.md#langchainjs) ·
+[Python: LangChain, LiteLLM, Presidio, Langfuse](python/README.ko.md#통합)
+
+### 모델 답변에 원래 값을 되돌릴 수 있나요?
+
+네, vault를 쓰면 됩니다(1.7.2부터, 여섯 패키지 모두). vault 하나 안에서 값은 `[PERSON_1]` 같은 번호 붙은 자리표시자를
+계속 쓰고, 대응표는 앱 안의 vault에 남습니다. Vercel AI SDK, LangChain, LangChain.js 미들웨어는 이번 호출의 자리표시자를,
+모델이 쓴 그대로일 때, 답변 텍스트와 지정한 도구의 JSON 인자의 문자열 값에서 되돌립니다. 다른 도구는 자리표시자를 받고,
+LangChain.js 콜백으로 스트리밍되는 토큰에는 자리표시자가 보입니다. [동작과 한계](js/README.ko.md#값-되돌리기-vault).
+
+### 텍스트가 브라우저나 기기 밖으로 나가나요?
+
+탐지는 여러분의 프로세스 안에서 돕니다. 웹 페이지와 Node.js에서는 WebAssembly로, Python, iOS, Android, Flutter, Rust에서는
+작은 C 엔진으로 돕니다. 그다음 앱이 보내는 것은 가린 텍스트이고, 모델이 놓친 것은 그대로 들어 있습니다. 모델과 토크나이저
+파일은 Hugging Face에서 내려받아 캐시에 두거나 앱에 넣어 둘 수 있고, 엔진은 패키지의 일부로 처음 쓸 때 불러옵니다. npm
+패키지는 `verify`가 켜져 있고(기본) Web Crypto가 있을 때 파일의 SHA-256을 맞춰 봅니다. 데모는 사용 측정값을 보내고
+텍스트는 보내지 않습니다: [브라우저에서 써 보기](https://pii.newmean.ai).
+
+### Presidio와 무엇이 다른가요?
+
+[Presidio](https://presidio.dataprivacystack.org/)는 여러 인식기(개체명 인식, 정규식, 규칙, 체크섬)를 묶는 Python
+프레임워크로, Python 패키지나 Docker 서비스로 설치합니다. newmean-pii는 모델 크기 네 가지(2.6~15.5 MB) 가운데 하나를
+골라 쓰고 패턴 계층은 선택이며, 서버뿐 아니라 웹 페이지와 모바일 앱 안에서도 돕니다. 둘을 함께 쓸 수도 있습니다.
+`newmean_pii.presidio`는 이 모델을 Presidio 인식기로 더합니다(언어마다 하나, [안내](python/README.ko.md#통합)).
+Presidio는 저희 결과 표에 없습니다.
+
+### 얼마나 정확한가요?
+
+어느 모델도 학습에 쓰지 않은 외부 데이터셋 네 개에서 newmean-pii-medium(기본)은 모델만으로 개인정보 문자의 11.5%(KDPII,
+한국어), 6.3%(OpenPII, 30개 언어), 7.7%(Nemotron-PII, 영어), 21.5%(Gretel finance)를 놓칩니다. 크기·레이블·언어별:
+[결과](#결과), [pii.newmean.ai/results](https://pii.newmean.ai/results/). 모든 것을 찾는 탐지기는 없습니다. 보내는
+것을 줄이는 데 쓰고, 익명성 보장으로 쓰지 마세요.
+
+### 무엇을, 어떤 언어에서 찾나요?
+
+`PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH`, `SECRET`과
+간접 식별자용 `PERSON_L2`, `URL_L2`를 54개 언어에서 찾습니다. 채팅, 양식, 이메일, 로그, JSON, 표(CSV, TSV)를 읽습니다.
+
+### 상업용 제품에 써도 되나요?
+
+네. SDK 코드와 모델 가중치는 Apache-2.0입니다([라이선스](#라이선스)).
+
 ## 링크
 
 - Hugging Face 모델: [newmean-pii-nano](https://huggingface.co/newmean-ai/pii-nano) ·
@@ -127,6 +189,9 @@ SDK 1.2(배포된 Python 패키지)를 거쳐도 이 표의 우리 모델 수치
 든 텍스트뿐입니다.
 
 라벨별·형식별·언어별 숫자(SDK 기본 설정, 공개 테스트, 놓침 %): [docs/results](docs/results/models-v1.1-public-test.ko.md).
+크기마다 언어별·라벨별 놓침과 과잉 가림(공개 테스트와 외부 데이터셋 네 개, 모델만):
+[docs/results](docs/results/models-v1.1-by-language-label.ko.md), 정렬할 수 있는 표는
+[pii.newmean.ai/results](https://pii.newmean.ai/results/).
 
 | 라벨 | PII 글자 수 | large | medium | small | nano |
 |---|---|---|---|---|---|
@@ -246,7 +311,7 @@ LangChain 미들웨어는 완성된 메시지를 되돌리므로 토큰 콜백�
 content 형식의 도구 결과도 가립니다(1.6은 그대로 두었음). Python에 검색 문서용 `mask_documents`가 생겼고, CRM 도구가 있는
 에이전트 예시(`js/examples`, `python/examples`)와 PDF 글 예시를 넣었습니다. *결과:* 크기별 라벨·형식·언어별 놓침
 ([docs/results](docs/results/models-v1.1-public-test.ko.md))과 [놓친 사례 제보 양식](https://github.com/newmean-ai/pii/issues/new?template=missed-pii.yml).
-LinkedIn 글 댓글에서 요청받은 것들이며, vault는 배포 전에 외부 모델로 여러 차례 검토했습니다.
+[이슈 #2](https://github.com/newmean-ai/pii/issues/2)와 LinkedIn 글 댓글에서 요청받은 것들이며, vault는 배포 전에 외부 모델로 여러 차례 검토했습니다.
 
 1.7.2에서 바뀐 것. SDK 1.7.2는 vault가 들어간 첫 배포이며 모델은 v1.1 그대로입니다. 1.7.0과 1.7.1은 준비만 하고 배포하지
 않았으므로, 위의 1.7에서 바뀐 것은 1.7.2로 나옵니다. Python 패키지의 Langfuse 마스크(`pii_mask`)가 dict 키, set 항목, bytes(UTF-8로), dataclass와 pydantic
@@ -266,15 +331,17 @@ LinkedIn 글 댓글에서 요청받은 것들이며, vault는 배포 전에 외�
 스키마, 응답 형식, 공급자 설정, 메시지의 `name`에서도 아는 값을 숨기고, 에이전트의 구조화 응답에 값을 되돌리며, 가릴 수 없는
 호출은 보내지 않고 실패시킵니다. vault와 함께면 npm 미들웨어도 Python처럼 tag 방식만 받고 다른 가리기 설정에는 오류를 냅니다. LangChain 통합은 이제 Python에서 langchain 1.4.0 이상,
 LangChain.js에서 langchain 1.5.1 이상과 `@langchain/core` 1.2.1 이상이 필요합니다(1.6은 1.0 이상). 까닭은 각 패키지 README에
-있습니다. 이 하한과 위에서 말한 트레이스의 id·키 처리는 1.6.1이 약속한 것을 바꾸며, 메인테이너가 승인했습니다. 아는 값이 수천 개인 큰 데이터는 호출마다 몇 초가 걸립니다(아는 값 2,000개와 JSON 행 181 KB에 npm과 Python 모두 약
-2초). 더 빠른 찾기는 1.7.3에서 합니다. 자세한 것: [js/README.ko.md](js/README.ko.md#값-되돌리기-vault),
-[python/README.ko.md](python/README.ko.md#통합).
+있습니다. 이 하한과 위에서 말한 트레이스의 id·키 처리는 1.6.1이 약속한 것을 바꾸며, 메인테이너가 승인했습니다. 1.7.2에서는 아는 값이 수천 개인 큰 데이터에 호출마다 몇 초가 걸렸습니다(아는 값 2,000개와 JSON
+행 181 KB에 npm과 Python 모두 약 2초). 1.7.3부터는 호출 전에 vault에 아는 값 2,000개를 넣어 두고 글이나 데이터 1 MiB를
+보낸 호출이 npm에서 길어야 0.79초, Python에서 길어야 1.21초였습니다(vault 일만, 모델 없음, Apple M5 Pro). 자세한
+것: [js/README.ko.md](js/README.ko.md#값-되돌리기-vault), [python/README.ko.md](python/README.ko.md#통합).
 
 x86-64([이슈 #3](https://github.com/newmean-ai/pii/issues/3)). Python, Swift, Android, Flutter, Rust 패키지의 네이티브
 코어에 x86-64용 8폭 AVX2 행렬 커널을 더했습니다. CPU에 AVX2가 있으면 프로세스마다 한 번 고릅니다(`avx2`, 없으면 `sse`).
 로짓이 SSE 커널과 비트 단위로 같으므로 구간은 모두 그대로입니다. `NEWMEAN_PII_KERNEL=avx2+fma`로 융합 곱셈-덧셈을 고를 수
-있습니다(로짓이 arm64 기본과 같음). MSVC로 만든 빌드(Windows 휠)는 스칼라 커널을 그대로 씁니다. AMD EPYC 9V74 한 스레드에서
-짧은 글 하나에 nano 약 13 ms, medium 약 19 ms로, `sse`의 23 ms와 35 ms보다 빠릅니다. Python README에 `info()["build"]`
+있습니다(로짓이 arm64 기본과 같음). MSVC로 만든 빌드(Windows 휠)는 스칼라 커널을 그대로 씁니다. 1.7.2 휠로 Intel Core i7-8700B
+한 스레드(AVX2와 FMA, AVX-512 없음; GitHub Actions `macos-15-intel` 러너, 2026-11-26)에서 2,978자(1,264토큰) 글 하나에
+nano는 `sse` 1.14초, `avx2` 0.54초, `avx2+fma` 0.34초, medium은 1.65, 0.83, 0.54초가 걸립니다. Python README에 `info()["build"]`
 값마다 뜻과, AVX2와 FMA3가 있는 x86-64 CPU용으로 융합 곱셈-덧셈을 켜고 소스에서 빌드하는 방법
 (`CFLAGS="-march=x86-64-v3 -DPII_FMA"`)을 적었습니다([python/README.ko.md](python/README.ko.md#api)).
 
@@ -285,6 +352,26 @@ Python의 모델 내려받기. `fetch_model()`과 `python -m newmean_pii downloa
 바이트를 메모리에 둡니다. @kyleoliver-gnomai 님의 [pull request #4](https://github.com/newmean-ai/pii/pull/4)에서
 왔습니다([python/README.ko.md](python/README.ko.md#오프라인-사용)). Python 시험의 `test_info`는 이제 모델의 로컬 경로를
 플랫폼의 경로 구분자로 비교합니다. 기여자의 Windows 실행에서 이 시험이 실패했습니다.
+
+1.7.3에서 바뀐 것. SDK 1.7.3, 모델은 v1.1 그대로이고 구간도 같습니다. npm·Python 미들웨어는 vault의 아는 값 전부를 글
+하나에서 한 번에 찾습니다(Python은 C 확장 안에서). 같은 vault, 설정, 입력이면 1.7.2가 돌려주고 보내고 되돌린 것과 바이트까지
+같고, 시간만 바뀝니다(수치는 위에 있습니다). 예외는 하나입니다. 1.7.2가 걷지 못해(npm 약 3,000단계, Python 약 1,500단계)
+보내지 않던 더 깊이 겹친 JSON 데이터를 이제 가려서 보냅니다. 미들웨어는 마지막 호출의 글과 그 밖의 글 최대 256개에 대한
+검출기의 결과를 기억하므로, 긴 대화에 글 하나를 더한 호출은 검출기를 한 번 돌립니다. Google `labels`와 Bedrock
+`requestMetadata`는 그 공급자가 요구하는 대로 괄호 없는 자리표시(`person_1`)를 받고, `googleVertex`와 `amazonBedrock`도
+그 공급자로 읽습니다. 응답 형식의 이름과 스키마 예시의 키는 도구 이름처럼 그대로 두며, 이제 README가 그렇게 말합니다.
+Python은 langchain-openai가 그 이름으로 보내는 제목을 더는 숨기지 않습니다(숨기면 OpenAI가 요청을 거부했습니다).
+**고침: 1.7.2가 보낼 수 있던 아는 값.** 1.7.2는 두 곳에서, README가 숨기거나 호출을 실패시킨다고 한 값인데도 vault가
+가진 값을 보냈습니다. (1) langchain-google-genai와 langchain-aws가 미들웨어가 읽던 필드 밖에서 요청에 넣는 채팅 모델 자신의
+요청 필드(Python: ChatGoogleGenerativeAI `labels`, `safety_settings`, `stop`, `response_mime_type`,
+`response_modalities`; ChatBedrockConverse `request_metadata`, `additional_model_request_fields`,
+`additional_model_response_field_paths`, `system`, `stop_sequences`; LangChain.js: ChatGoogleGenerativeAI
+`safetySettings`), (2) npm과 Python에서 도구 스키마와 응답 형식 안의, 마스커가 알지 못하던 JSON 스키마 키워드(`x-note`,
+앱 자신의 `note`)의 문자열입니다. 1.7.3은 이 값을 숨기고, 그 필드를 요청까지 따라갈 수 없는 곳에서는 호출을 실패시킵니다. 두
+가지 모두 이번 출시 전에 저희 시험에서 찾았습니다. 앱이 이 필드에 개인정보를 넣는다면 업그레이드하세요.
+네이티브 패키지 넷은 버전만 바뀝니다. 1.7.3부터 공개 커밋은 기여자의 커밋을 `Co-authored-by` 줄로 밝힙니다
+([pull request #1](https://github.com/newmean-ai/pii/pull/1)에서 요청). 1.7.2의 두 기여자 @Mramaran 님과
+@kyleoliver-gnomai 님은 위와 1.7.2 출시 노트에 밝혀 두었습니다.
 
 ## 저장소 구성
 
@@ -303,6 +390,12 @@ Python의 모델 내려받기. `fetch_model()`과 `python -m newmean_pii downloa
 | [`tools/data-request/`](tools/data-request) | 학습 데이터 요청 방법(연구용 무료, 상업용 문의) |
 | [`training/`](training) | 학습, 내보내기, 평가 코드(데이터 생성기는 포함하지 않음) |
 | [`release/`](release) | newmean-pii-dataset (공개 테스트) 카드 |
+
+## 이 프로젝트를 만드는 방식
+
+1.7.0부터 이 저장소 작업의 90% 이상을 AI 에이전트가 합니다: 코드, 테스트, 문서, Issue와 Pull request의 답글. 관리자는
+무엇을 만들지 정하고, 릴리스마다 범위를 승인하고, 배포합니다. AI 에이전트가 Issue나 Pull request에 쓴 답글은 첫 줄에
+그렇다고 밝힙니다.
 
 ## 라이선스
 

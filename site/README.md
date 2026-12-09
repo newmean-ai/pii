@@ -6,7 +6,14 @@ A Cloudflare Worker with static assets (`public/`) and a D1 database (`pii-site`
 
 - `/`: the demo (`js/playground`), served from `public/demo/` with a `<base href="/demo/">` so its relative paths resolve. The
   demo loads the four default model files from `public/demo/models/` (same CDN as the page) and falls back to Hugging Face
-  when that fails.
+  when that fails. `/demo/` (the demo's old address) moves permanently (301) to `/`; the files under `/demo/` are served
+  as they are.
+- `/BingSiteAuth.xml` (`public/`): Bing Webmaster Tools ownership check, the same file as on the other newmean.ai sites.
+- `/robots.txt`, `/sitemap.xml`, `/llms.txt` (`public/`): every crawler, search engines and AI crawlers alike, may read
+  everything but `/api/`; the sitemap lists `/` and `/results/` (`/mobile-bench/` is `noindex`). `llms.txt` and the English "About"
+  paragraph and questions near the end of the demo (`js/playground/index.html`, in the HTML so it reads without JavaScript) state only
+  facts of the release on npm and PyPI, taken from the README, with no star or download counts. Check both against the
+  README at each release and add what the release publishes.
 - `/mobile-bench/?k=<share code>`: the phone benchmark (`js/experiments/phone-bench`). The model files under
   `/mobile-bench/models/` and the results API `/api/bench` need the share code, which is the Worker secret `BENCH_KEY`. Each
   finished run is stored in the D1 table `bench_runs` (`schema.sql`); the stored fields are the device information the browser

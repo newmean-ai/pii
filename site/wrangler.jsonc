@@ -8,7 +8,7 @@
   "assets": {
     "directory": "public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/mobile-bench", "/mobile-bench/models/*", "/api/*"]
+    "run_worker_first": ["/", "/demo", "/demo/", "/demo/index.html", "/mobile-bench", "/mobile-bench/models/*", "/api/*"]
   },
   // Create with `wrangler d1 create pii-site`, then put the database_id it prints here; set up the table with schema.sql.
   "d1_databases": [{ "binding": "DB", "database_name": "pii-site", "database_id": "<your-d1-database-id>" }],

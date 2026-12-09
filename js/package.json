@@ -1,10 +1,13 @@
 {
   "name": "@newmean-ai/pii",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "Mask PII before it reaches your LLM: on-device multilingual PII detection and redaction in the browser and Node (54 languages, 2.6-15.5 MB models)",
   "license": "Apache-2.0",
   "author": "newmean.ai",
-  "homepage": "https://github.com/newmean-ai/pii",
+  "homepage": "https://pii.newmean.ai",
+  "bugs": {
+    "url": "https://github.com/newmean-ai/pii/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/newmean-ai/pii.git",
@@ -18,10 +21,16 @@
     "ner",
     "onnx",
     "browser",
+    "on-device",
+    "webassembly",
     "multilingual",
     "ai-sdk",
+    "vercel-ai-sdk",
     "langchain",
+    "langchainjs",
     "llm",
+    "llm-privacy",
+    "data-privacy",
     "pii-detection",
     "pii-redaction",
     "pii-masking",

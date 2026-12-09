@@ -1,7 +1,7 @@
 import bisect
 import inspect
 import math
-from typing import AbstractSet, Any, Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from . import _core
 from ._lists import AllowEntry, BlockEntry, check_lists_id, make_lists
@@ -9,10 +9,12 @@ from ._models import DEFAULT_SIZE, DEFAULT_VARIANT, MODEL_VERSION, SIZES, VARIAN
 from ._regex import regex_spans
 from ._types import RedactResult, Span, Token
 from ._vault import (
+    _FIRST_PAST,
     Vault,
     VaultHit,
     apply_vault,
     apply_vault_ranges,
+    can_join_number,
     escaped_readings,
     joined_to_number,
     narrowed,
@@ -100,9 +102,17 @@ def with_vault_spans(
     ("Kim" of a known "Kim Minsu") is masked whole: the overlapping spans are merged into one span over both, which keeps
     the known value's placeholder when the merged span is exactly that value. drop: known values found that are left
     out (for the middlewares: a number joined to a longer one in another reading of the text)."""
-    hits = vault.find(text, loose=loose)  # in order, apart
-    if drop is not None:
-        hits = [h for h in hits if not drop(h)]
+    return _spans_with_hits(spans, _vault_hits(text, vault, loose, drop))
+
+
+def _vault_hits(text: str, vault: Vault, loose: bool, drop: Optional[Callable[[VaultHit], bool]]) -> List[VaultHit]:
+    """The known values with_vault_spans adds: find's hits (in order, apart) without those drop leaves out."""
+    hits = vault.find(text, loose=loose)
+    return hits if drop is None else [h for h in hits if not drop(h)]
+
+
+def _spans_with_hits(spans: List[Span], hits: List[VaultHit]) -> List[Span]:
+    """with_vault_spans for the hits of _vault_hits."""
     if not hits:
         return spans
     # one pass over both (spans in order; they are sorted first if they are not)
@@ -155,7 +165,11 @@ def redact_with_vault(
     found = value_spans(text, found)
     with vault._lock:
         vault._unchanged(generation)
-        spans = with_vault_spans(text, found, vault, loose=loose, drop=drop)
+        # (since 1.7.3 a round finds again only when the vault changed: find reads only the vault's search state, which
+        # is the same while its version is, and drop answers alike for the same hit, so the hits would be the same)
+        version = vault._version
+        hits = _vault_hits(text, vault, loose, drop)
+        spans = _spans_with_hits(found, hits)
         out, tags = apply_vault(text, spans, vault, keep)  # the vault learns this text's values here
         # also what the model found inside a larger merged span ("Kim Lee" of "Alex Kim Lee"), so it is masked where it
         # stands alone
@@ -165,25 +179,44 @@ def redact_with_vault(
                 vault._tag_found(s.label, value)
         # until nothing new is found: every round either masks more of the text or merges spans, so this ends
         while True:
-            nxt = with_vault_spans(text, spans, vault, loose=loose, drop=drop)
+            if vault._version != version:
+                version = vault._version
+                hits = _vault_hits(text, vault, loose, drop)
+            nxt = _spans_with_hits(spans, hits)
             if [(s.start, s.end) for s in nxt] == [(s.start, s.end) for s in spans]:
                 return out, spans, tags
             spans = nxt
             out, tags = apply_vault(text, spans, vault, keep)
 
 
-def _with_known_ranges(ranges: List[Any], view: Sequence[Any], hits: Iterable[Any], age: Callable[[str], Optional[int]]) -> List[Any]:
+def _with_known_ranges(
+    ranges: List[Any],
+    view: Sequence[Any],
+    hits: Iterable[Any],
+    age: Callable[[str], Optional[int]],
+    overlap: Optional[List[bool]] = None,
+) -> List[Any]:
     """ranges (in order, apart; see apply_vault_ranges) with hits: what was found in the reading view of the same text
     (the vault's known values, or the spans of that reading; anything with start, end, label and value); without a
     map, view is the text as it is written; with a third item, view is a reading of a part of that text (outside the
     part, the reading is the text as written). As in with_vault_spans: a hit that ranges cover only in part is masked
-    whole, as one range over both; it keeps the hit's own value when that range is exactly the hit."""
+    whole, as one range over both; it keeps the hit's own value when that range is exactly the hit. overlap (since
+    1.7.3, for redact_readings): its first item is set when a range merged over whole escapes reaches into the range
+    before or after it, so that the ranges are no longer apart (the one way they stop being apart)."""
     read, where = view[0], view[1]
     base: Optional[str] = view[2] if len(view) > 2 else None
     out: List[Any] = []
     i, n = 0, len(ranges)
+    first = True
     for h in hits:
         a, b = (h.start, h.end) if where is None else (where[h.start], where[h.end])
+        if first:
+            first = False
+            if _FIRST_PAST is not None:
+                # (the ranges before the first hit, found by the same scan in C and copied at once: the loop below
+                # takes the same ones, one by one)
+                i = _FIRST_PAST(ranges, a)
+                out = ranges[:i]
         while i < n and ranges[i][1] <= a:
             out.append(ranges[i])
             i += 1
@@ -216,7 +249,10 @@ def _with_known_ranges(ranges: List[Any], view: Sequence[Any], hits: Iterable[An
                 a2, b2 = where[start], where[end]
                 before = base[lo:a2] if base is not None and lo < a2 else ""
                 after = base[b2:hi] if base is not None and hi > b2 else ""
-                out.append((min(lo, a2), max(hi, b2), over[0][2], before + read[start:end] + after))
+                lo2, hi2 = min(lo, a2), max(hi, b2)
+                if overlap is not None and ((out and out[-1][1] > lo2) or (i < n and ranges[i][0] < hi2)):
+                    overlap[0] = True
+                out.append((lo2, hi2, over[0][2], before + read[start:end] + after))
     out.extend(ranges[i:])
     return out
 
@@ -271,7 +307,25 @@ def redact_readings(
     # (the text as the vault reads it, full-width ASCII as ASCII: "１ｅ＋４５２４" is "1e+4524", where 4524 is an exponent)
     plain = narrowed(text)
 
+    # (the answer of joined for a place and a value is kept for this call: it reads only the readings above, which do
+    # not change in it)
+    joined_kept: dict = {}
+
     def joined(a: int, b: int, value: str) -> bool:
+        # (a value no number can be joined to is answered at once and not kept: only the others are)
+        if not can_join_number(value):
+            return False
+        key = (a, b, value)
+        got = joined_kept.get(key)
+        if got is None:
+            got = joined_kept[key] = joined_now(a, b, value)
+        return got
+
+    def joined_now(a: int, b: int, value: str) -> bool:
+        # (a value that neither starts nor ends with a digit and is no signed number is joined in no reading: since
+        # 1.7.3, the readings are not looked at for it)
+        if not can_join_number(value):
+            return False
         if joined_to_number(plain, a, b, value) or any(holds(v, a, b, value) for v in wholes):
             return True
         k = bisect.bisect_right(starts, a) - 1
@@ -322,6 +376,22 @@ def redact_readings(
     # (what the edges of a found span hold that is not part of the value is left out before the vault learns it)
     found = value_spans(text, found)
     through_found = value_spans(through[0][0], through[1]) if through is not None else []
+    readings: List[Any] = [(text, None)] + views
+    several = len(readings) > 1
+
+    def keyed_hits(r: Any, hits: List[VaultHit]) -> List[Tuple[Tuple[int, int, str, str], VaultHit]]:
+        """The hits of reading r with their keys (text start, text end, label, value), each key made once (the same
+        tuple in produced and applied)."""
+        where = r[1]
+        if where is None:
+            return [((h.start, h.end, h.label, h.value), h) for h in hits]
+        if len(r) > 3:
+            # (in a reading of a part of the text, what neither touches nor holds any of its escapes is found in the
+            # text as written, where what stands around it is known)
+            core = r[3]
+            hits = [h for h in hits if where[h.start] <= core[1] and where[h.end] >= core[0]]
+        return [((where[h.start], where[h.end], h.label, h.value), h) for h in hits]
+
     with vault._lock:
         vault._unchanged(generation)
         ranges: List[Any] = []
@@ -329,30 +399,80 @@ def redact_readings(
         # text). Every round that goes on has added a value to the vault, and with it the ranges only grow or merge or
         # take an older spelling, so this ends; the bound is only a guard against a loop that would not
         for _ in range(4 * len(text) + 4):
+            overlap = [False]
             written, same = masked(text, found)
-            ranges = _with_known_ranges([tuple(h) for h in written], (text, None), same, vault.age)
+            ranges = _with_known_ranges([tuple(h) for h in written], (text, None), same, vault.age, overlap)
             if through is not None:
                 read, same = masked(through[0][0], through_found, through[0][1])
-                ranges = _with_known_ranges(_with_known_ranges(ranges, through[0], read, vault.age), through[0], same, vault.age)
+                ranges = _with_known_ranges(
+                    _with_known_ranges(ranges, through[0], read, vault.age, overlap), through[0], same, vault.age, overlap)
             # the vault's known values in every reading, also where they are written another way (white space, a
             # number's spelling)
             # (what is found in one reading is looked at in the others as well: "4524" behind the "+" of "1e+4524" stands
             # free in the form-field reading, where the "+" is a space, and is an exponent all the same)
-            for r in [(text, None)] + views:
-                hits = vault.find(r[0], loose=loose, variants=True)
+            # (a hit this round applied already, at the same place of the text with the same label and value, changes
+            # nothing when it comes again from another reading while the ranges are apart and the range at its place is
+            # the one it left there: some range covers its place since, ranges only grow, a range larger than its place
+            # keeps it, and no other range reaches into its place. Since 1.7.3 it is not applied again. Two things undo
+            # that, and then it applies again as in 1.7.2: a later hit at its exact place with another label or value
+            # (_with_known_ranges takes the hit's own value there, a value find merged from two that the vault does not
+            # hold too), after which the earlier key leaves applied and produced; and ranges that are no longer apart
+            # (a range merged over whole escapes that reaches into its neighbour, which a hit applied again would merge
+            # with it), after which every hit of the round applies, and a reading whose hits made them so is applied
+            # again with every hit it has)
+            # (since 1.7.3 a reading is not searched again for such a hit: every key in produced, a hit kept after the
+            # core test this round, is in applied or answered by joined, which reads only its place and value, so it
+            # would be dropped below. Vault._find_reading leaves out only places between plain separators, where take
+            # would neither move the hit's end (_widen) nor drop it at a word edge, and takes them back as take does
+            # where one overlaps another hit of the reading. produced, like applied, starts empty every round: a round
+            # after the vault learned a value builds its ranges again)
+            # (with the text as its only reading, no hit comes again from another one: nothing is kept for that)
+            applied: Set[Tuple[int, int, str, str]] = set()
+            produced: Set[Tuple[int, int, str, str]] = set()
+            at_place: Dict[Tuple[int, int], Tuple[int, int, str, str]] = {}  # (the key applied last at each place)
+            left_out: List[Tuple[Any, ...]] = []
+            for r in readings:
                 where = r[1]
-                if len(r) > 3:
-                    # (in a reading of a part of the text, what neither touches nor holds any of its escapes is found in
-                    # the text as written, where what stands around it is known)
-                    core = r[3]
-                    hits = [h for h in hits if where[h.start] <= core[1] and where[h.end] >= core[0]]
+                sharing = several and not overlap[0]
+                hits = vault._find_reading(r[0], loose, (where, produced, left_out)) if where is not None and sharing else None
+                if hits is None:
+                    if left_out:
+                        del left_out[:]
+                    hits = vault.find(r[0], loose=loose, variants=True)
+                keyed = keyed_hits(r, hits)
+                skipped = bool(left_out)
+                if sharing:
+                    produced.update(key for key, _h in keyed)
+                    n = len(keyed)
+                    keyed = [x for x in keyed if x[0] not in applied]
+                    skipped = skipped or len(keyed) < n
                 if not loose:
-                    place = (lambda i: i) if where is None else where.__getitem__
-                    hits = [h for h in hits if not joined(place(h.start), place(h.end), h.value)]
-                ranges = _with_known_ranges(ranges, r, hits, vault.age)
+                    keyed = [x for x in keyed if not joined(x[0][0], x[0][1], x[0][3])]
+                if not keyed:
+                    continue  # (_with_known_ranges gives the ranges back as they are for no hits)
+                if sharing:
+                    # (once the ranges are no longer apart, the round filters nothing, so applied is not read again)
+                    for key, _h in keyed:
+                        before = at_place.get(key[:2])
+                        if before is not None and before != key:
+                            applied.discard(before)
+                            produced.discard(before)
+                        at_place[key[:2]] = key
+                        applied.add(key)
+                done = _with_known_ranges(ranges, r, [h for _key, h in keyed], vault.age, overlap)
+                if overlap[0] and skipped:
+                    # (the ranges are no longer apart and a hit of this reading was left out: the reading again with
+                    # every hit, as 1.7.2 applies it)
+                    keyed = keyed_hits(r, vault.find(r[0], loose=loose, variants=True))
+                    if not loose:
+                        keyed = [x for x in keyed if not joined(x[0][0], x[0][1], x[0][3])]
+                    done = _with_known_ranges(ranges, r, [h for _key, h in keyed], vault.age)
+                ranges = done
             size = len(vault)
+            held = vault._by_value
             for _a, _b, label, value in ranges:
-                vault._tag_found(label, value)
+                if value not in held:  # (_tag_found changes nothing for a value the vault holds)
+                    vault._tag_found(label, value)
             if len(vault) == size:
                 break
         return apply_vault_ranges(text, ranges, vault, brackets)

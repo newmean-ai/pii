@@ -192,6 +192,111 @@ def mask_documents(
 
 _CACHE_MAX = 256
 
+#: Data nested deeper than this (lists and dicts in one another) is masked as its JSON text, read with json (which goes as
+#: deep as the data does), not by a walk of the call stack: since 1.7.3 (G16 of the vault guarantee note), data that 1.7.2
+#: refused to send, about 500 levels down in Python, is masked and sent. Below it the walks are those of 1.7.2. The JSON
+#: of a value is masked as a received JSON document is, which reads it as data is read.
+_DEEP = 200
+
+
+def _deeper_than(x: Any, n: int) -> bool:
+    """Whether x (plain data) holds lists, tuples and dicts nested more than n deep, looked at with a stack of its own; a
+    container met again is looked at once (a loop is left to the walk, which fails on it as before)."""
+    stack = [(x, 0)]
+    seen: Set[int] = set()
+    while stack:
+        y, d = stack.pop()
+        if not isinstance(y, (list, tuple, dict)) or id(y) in seen:
+            continue
+        if d >= n:
+            return True
+        seen.add(id(y))
+        for z in (y.values() if isinstance(y, dict) else y):
+            if isinstance(z, (list, tuple, dict)):
+                stack.append((z, d + 1))
+    return False
+
+
+class _Kept:
+    """What the middleware keeps of the detector (since 1.7.3; OD29 of its release standard): the results for the texts
+    of the last call, and for at most _CACHE_MAX other texts, the most recently used last. A call runs from begin() to
+    the function it returns; calls that overlap are one. Outside a call a result is kept with the others. A key of
+    another vault generation drops everything kept (the vault was cleared). Nothing of it is written anywhere.
+    Thread-safe."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._current: Dict[Any, Any] = {}  # the texts of the call under way
+        self._last: Dict[Any, Any] = {}  # the texts of the last call
+        self._others: "OrderedDict[Any, Any]" = OrderedDict()  # at most _CACHE_MAX others, most recently used last
+        self._open = 0
+        self._generation: Any = None
+
+    def begin(self) -> Callable[[], None]:
+        with self._lock:
+            self._open += 1
+        done = [False]
+
+        def end() -> None:
+            with self._lock:
+                if done[0]:
+                    return
+                done[0] = True
+                self._open -= 1
+                if self._open == 0:
+                    # the call's texts become the last call's; what the last call read and this one did not joins the
+                    # others
+                    for k, v in self._last.items():
+                        self._other(k, v)
+                    self._last = self._current
+                    self._current = {}
+
+        return end
+
+    def _other(self, key: Any, value: Any) -> None:
+        self._others.pop(key, None)
+        self._others[key] = value
+        if len(self._others) > _CACHE_MAX:
+            self._others.popitem(last=False)
+
+    def _at(self, generation: Any) -> None:
+        if generation != self._generation:
+            self._generation = generation
+            self._current.clear()
+            self._last.clear()
+            self._others.clear()
+
+    def get(self, key: Any, generation: Any) -> Any:
+        with self._lock:
+            self._at(generation)
+            if key in self._current:
+                return self._current[key]
+            value = self._last.get(key)
+            if value is None:
+                value = self._others.get(key)
+            if value is not None:
+                self._put(key, value)
+            return value
+
+    def put(self, key: Any, value: Any, generation: Any) -> None:
+        with self._lock:
+            self._at(generation)
+            self._put(key, value)
+
+    def _put(self, key: Any, value: Any) -> None:
+        self._last.pop(key, None)
+        if self._open:
+            self._others.pop(key, None)
+            self._current[key] = value
+        else:
+            self._other(key, value)
+
+    def count(self, generation: Any) -> int:
+        """How many texts' results are kept, as of the vault generation generation (a change drops them all)."""
+        with self._lock:
+            self._at(generation)
+            return len(self._current) + len(self._last) + len(self._others)
+
 
 # reasoning fields of content blocks (LangChain "reasoning", Anthropic "thinking"); every block's "text" is masked too
 _REASONING_FIELDS = {"reasoning": "reasoning", "thinking": "thinking"}
@@ -488,11 +593,80 @@ def _plain(value: Any, strict: bool, on: Set[int]) -> Any:
         return value
     if t is float:
         return value if math.isfinite(value) else None
-    if t is dict:
-        return _plain_dict(value, strict, on)
-    if t is list:
-        return _plain_list(value, strict, on)
+    if t is dict or t is list:
+        return _plain_nested(value, strict, on)
     return _plain_other(value, strict, on)
+
+
+def _plain_nested(value: Any, strict: bool, on: Set[int]) -> Any:
+    """_plain of a dict or a list, with a stack of its own (since 1.7.3, G16: data nested deeper than the call stack is
+    masked and sent): what _plain_dict and _plain_list do, level by level, in the same order (a key's JSON form before its
+    value), with the same errors; anything that is not a dict or a list goes through _plain."""
+    # a frame: [the container, its items, the next index, its copy (None while nothing changed), whether it is a dict,
+    # the key of the item being built and its JSON form]
+    stack: List[List[Any]] = []
+
+    def enter(c: Any) -> None:
+        is_dict = type(c) is dict
+        if id(c) in on:
+            raise _NotJson("a dict that holds itself" if is_dict else "a list that holds itself")
+        on.add(id(c))
+        stack.append([c, list(c.items()) if is_dict else c, 0, None, is_dict, None, None])
+
+    def put(fr: List[Any], i: int, x: Any, y: Any) -> None:
+        c, out = fr[0], fr[3]
+        if not fr[4]:
+            if out is None and y is not x:
+                out = fr[3] = list(c[:i])
+            if out is not None:
+                out.append(y)
+            return
+        k, key = fr[5], fr[6]
+        if out is None and (key is not k or y is not x):
+            out = fr[3] = {}
+            for j, (k0, x0) in enumerate(c.items()):
+                if j == i:
+                    break
+                out[k0] = x0
+        if out is not None:
+            if key in out:
+                # two keys JSON writes the same (4155550123 and "4155550123"): both fields stay, the later one as
+                # "4155550123 #2" (as two keys that masking makes the same do)
+                n = 2
+                while f"{key} #{n}" in out or f"{key} #{n}" in c:
+                    n += 1
+                key = f"{key} #{n}"
+            out[key] = y
+
+    try:
+        enter(value)
+        while True:
+            fr = stack[-1]
+            i = fr[2]
+            if i < len(fr[1]):
+                fr[2] = i + 1
+                if fr[4]:
+                    k, x = fr[1][i]
+                    fr[5], fr[6] = k, (k if type(k) is str else _json_key(k))
+                else:
+                    x = fr[1][i]
+                tx = type(x)
+                if tx is dict or tx is list:
+                    enter(x)
+                else:
+                    put(fr, i, x, _plain(x, strict, on))
+                continue
+            stack.pop()
+            on.discard(id(fr[0]))
+            y = fr[0] if fr[3] is None else fr[3]
+            if not stack:
+                return y
+            parent = stack[-1]
+            j = parent[2] - 1
+            put(parent, j, parent[1][j][1] if parent[4] else parent[1][j], y)
+    finally:
+        for fr in stack:
+            on.discard(id(fr[0]))
 
 
 def _plain_list(value: List[Any], strict: bool, on: Set[int], item: Optional[Callable[[Any], Any]] = None) -> Any:
@@ -668,6 +842,20 @@ _SCHEMA_SUBSCHEMAS = frozenset((
     "items", "prefixItems", "additionalItems", "unevaluatedItems", "contains", "additionalProperties", "unevaluatedProperties",
     "propertyNames", "if", "then", "else", "not", "allOf", "anyOf", "oneOf", "contentSchema",
 ))
+# The keywords of JSON Schema (and of the providers' dialects: OpenAPI's nullable and discriminator, Gemini's
+# propertyOrdering, OpenAI's strict) whose values stay as written: types, literal constraints (enum, const, default,
+# pattern, format), the names of required and dependent properties, numbers, and references. Any other keyword of a
+# schema ("x-note", "note", a name of the application's) is data since 1.7.3 (the owner's decision of 2026-12-01: its
+# strings were sent as written).
+_SCHEMA_KEPT = frozenset((
+    "type", "enum", "const", "default", "pattern", "format", "required", "dependentRequired", "minLength", "maxLength",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems",
+    "minContains", "maxContains", "minProperties", "maxProperties", "$schema", "$id", "$ref", "$anchor", "$dynamicRef",
+    "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "$vocabulary", "contentMediaType", "contentEncoding",
+    "readOnly", "writeOnly", "deprecated", "nullable", "discriminator", "propertyOrdering", "strict",
+))
+# keys that wrap a schema in what an application may give as one ({"name", "schema", "strict"}, a tool's parameters)
+_SCHEMA_WRAPPERS = frozenset(("schema", "parameters", "input_schema", "inputSchema"))
 # Model settings and the model's own request fields: what the provider receives outside the messages is data. Every
 # string in them, every number that is a known value and every key counts (a "user", a "safety_identifier", a template
 # variable, a metadata key), except at the exact paths where a provider defines an identifier, signed or encrypted data,
@@ -734,7 +922,8 @@ _ROUTING = [("models", "[]"), ("provider", "order", "[]"), ("provider", "only", 
 # The exact paths, from the top of the settings (the request's fields). A step is a key, "*" any key of an object, "[]"
 # any item of a list. ids: a string, number or boolean there is sent as written, and the keys along the path stay.
 # numbers: a number there stays a number (a string is read). schemas: a JSON object there is read as hide_schema reads
-# it (property names and literal constraints as written).
+# it (property names and literal constraints as written). named_schemas: schemas of the paths above whose top title is
+# also kept, for it is the response format's name.
 _SETTINGS_PATHS: Dict[str, List[Tuple[str, ...]]] = {
     "ids": [
         # the model, and a gateway's routing (also in extra_body, which the OpenAI client merges into the request body)
@@ -795,18 +984,24 @@ _SETTINGS_PATHS: Dict[str, List[Tuple[str, ...]]] = {
         ("generationConfig", "responseSchema"), ("generationConfig", "responseJsonSchema"), ("generation_config", "response_schema"),
         ("generation_config", "response_json_schema"),
     ],
+    # The response format the agent binds ({"type": "json_schema", "json_schema": {"name", "schema"}}): langchain-openai
+    # sends the name it makes from the schema's top title (response_format.json_schema.name, the Responses API's
+    # text.format.name), an identifier OpenAI checks (^[a-zA-Z0-9_-]{1,64}$), so that title stays as the name does, as
+    # npm keeps a response format's top title (the 1.7.3 leaf planting, LP4-3: a held title became "[USERNAME_1]" and
+    # OpenAI refused the request). Its descriptions and examples are read as in any schema.
+    "named_schemas": [("response_format", "json_schema", "schema")],
 }
 
 
 class _PathNode:
-    """A node of the tree of _SETTINGS_PATHS: whether a path ends here (an identifier, a numeric setting, a schema), and
-    the steps that go on from here."""
+    """A node of the tree of _SETTINGS_PATHS: whether a path ends here (an identifier, a numeric setting, a schema, a
+    schema whose top title is a name), and the steps that go on from here."""
 
-    __slots__ = ("next", "id", "number", "schema")
+    __slots__ = ("next", "id", "number", "schema", "named")
 
     def __init__(self) -> None:
         self.next: Dict[Any, "_PathNode"] = {}
-        self.id = self.number = self.schema = False
+        self.id = self.number = self.schema = self.named = False
 
 
 # The two steps of _SETTINGS_PATHS that are not keys, as the tree holds them: "[]" (an item of a list) and "*" (any key of
@@ -821,7 +1016,7 @@ _STEP_OF = {"[]": _ITEM, "*": _ANY_KEY}
 
 def _path_tree(paths: Dict[str, List[Tuple[str, ...]]]) -> _PathNode:
     root = _PathNode()
-    for kind, attr in (("ids", "id"), ("numbers", "number"), ("schemas", "schema")):
+    for kind, attr in (("ids", "id"), ("numbers", "number"), ("schemas", "schema"), ("named_schemas", "named")):
         for p in paths[kind]:
             n = root
             for k in p:
@@ -859,17 +1054,29 @@ _SETTINGS_FIELDS = frozenset((
     "reasoning", "reasoning_effort", "response_format", "safety_identifier", "seed", "service_tier", "stop", "store",
     "stream", "stream_options", "temperature", "text", "tools", "top_logprobs", "top_p", "truncation", "user",
     "verbosity", "web_search_options", "extra_query", "timeout",
+    # (since 1.7.3, TR6: fields of openai 3.59.0 that the list did not have; provider_settings.py reads the installed
+    # clients' fields and fails when one is missing here)
+    "logit_bias", "moderation", "prompt_cache_options", "tool_choice", "access_programs", "background_options",
+    "conversation", "image", "max_tool_calls", "previous_response_id",
     # Anthropic
     "betas", "cache_control", "citations", "inference_geo", "mcp_servers", "output_config", "output_format", "stop_sequences",
     "system", "thinking", "top_k", "effort",
+    # (since 1.7.3, TR6: anthropic 2.14.0)
+    "container", "diagnostics", "speed", "user_profile_id", "workspace_id",
     # Google
     "generation_config", "generationConfig", "safety_settings", "safetySettings", "tool_config", "toolConfig", "response_mime_type",
     "responseMimeType", "thinking_config", "thinkingConfig", "thinking_budget", "include_thoughts", "media_resolution",
     "response_modalities", "speech_config", "image_config", "system_instruction",
+    # (since 1.7.3, TR6: google-genai 3.6.1 GenerateContentConfig)
+    "audio_timestamp", "audio_transcription_config", "automatic_continuation", "automatic_function_calling", "cached_content",
+    "candidate_count", "continuation_token", "enable_enhanced_civic_answers", "generation_output_config", "model_armor_config",
+    "model_selection_config", "response_json_schema", "response_logprobs", "response_schema", "routing_config",
     # Amazon Bedrock
     "inferenceConfig", "inference_config", "additionalModelRequestFields", "additional_model_request_fields",
     "additionalModelResponseFieldPaths", "additional_model_response_field_paths", "guardrailConfig", "guardrail_config",
     "performanceConfig", "performance_config",
+    # (since 1.7.3, TR6: botocore 1.44.15 Converse)
+    "outputConfig", "projectIdentifier", "promptVariables", "serviceTier",
     # Mistral, Ollama, and LangChain's own (bind_tools, with_structured_output)
     "random_seed", "safe_prompt", "prompt_mode", "options", "format", "keep_alive", "think", "strict", "stream_usage",
     "ls_structured_output_format",
@@ -894,13 +1101,24 @@ def _mapped(x: Any, f: Callable[[Any, Any], Any]) -> Any:
     return x
 
 
-def _bare_tags(name: str, hidden: str) -> str:
-    """A message name with the placeholders that hiding put in written without brackets ("PERSON_1"): providers take
-    only letters, digits, "_" and "-" there. Such a placeholder is never restored. (One pass over the name.)"""
+def _bare_tags(name: str, hidden: str, lower: bool = False) -> str:
+    """A message name with the placeholders that hiding put in written without brackets ("PERSON_1"; "person_1" with
+    lower): providers take only letters, digits, "_" and "-" there. Such a placeholder is never restored. (One pass over
+    the name.)"""
     if hidden == name:
         return name
     before = set(vault_tags(name))
-    return _VAULT_TAG.sub(lambda m: m.group(0) if m.group(0) in before else m.group(1), hidden)
+    return _VAULT_TAG.sub(lambda m: m.group(0) if m.group(0) in before else (m.group(1).lower() if lower else m.group(1)), hidden)
+
+
+# Model settings a provider takes only as maps of strings, and only of some characters (1.7.3 standard, TR5; L5 of
+# 1.7.2): Google's labels (ChatGoogleGenerativeAI, lowercase letters, international characters, digits, "_" and "-")
+# and Amazon Bedrock's request metadata (ChatBedrockConverse's requestMetadata and request_metadata; letters, digits,
+# white space and ":_@$#=/+,-."). A placeholder in brackets made the provider refuse the request, and a number its client
+# refuses became a string it sent. There the known values are written as placeholders without brackets ("person_1" in a
+# label, "PERSON_1" in request metadata), in keys too, never restored, and a number the vault holds fails the call. At
+# the top of the settings and as the model's own field of that name. js/src/masker.ts has the same (stringField).
+_STRING_FIELDS = {"labels": True, "requestMetadata": False, "request_metadata": False}  # name -> lowercase
 
 
 _NAME_JOIN = re.compile(r"[_-]+")
@@ -1029,6 +1247,14 @@ def _own_message_keys(model: Any) -> Set[str]:
     return own
 
 
+_CAMEL_STEP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _snake_case(key: Any) -> Any:
+    """requestMetadata -> request_metadata (a request key written in camel case, as the field it comes from)."""
+    return _CAMEL_STEP.sub("_", key).lower() if isinstance(key, str) else key
+
+
 def _request_fields_of(model: Any) -> Optional[Dict[str, Any]]:
     """What a chat model puts into a request from its own fields (since 1.7.2: model_kwargs such as user, metadata,
     safety_identifier, prompt_cache_key and a stored prompt's variables, extra_body, Anthropic's user_profile_id; since
@@ -1039,6 +1265,32 @@ def _request_fields_of(model: Any) -> Optional[Dict[str, Any]]:
     these. What the package builds from those empty messages alone is left out (_MESSAGE_KEYS that no field of the model
     gives)."""
     own = _own_message_keys(model)
+    # (since 1.7.3: langchain-google-genai builds its request with _prepare_request, its fields in a
+    # GenerateContentConfig; langchain-aws ChatBedrockConverse with _converse_params. Their _default_params leave out
+    # labels, safety settings, stop sequences, request metadata and more, which were sent as written)
+    prepare = getattr(model, "_prepare_request", None)
+    if callable(prepare) and not callable(getattr(model, "_get_request_payload", None)):
+        from langchain_core.messages import HumanMessage
+
+        try:
+            payload = prepare([HumanMessage("x")])
+        except Exception:  # (the package cannot build it this way)
+            payload = None
+        if isinstance(payload, dict):
+            config = payload.get("config")
+            dumped = config.model_dump(exclude_none=True) if hasattr(config, "model_dump") else config
+            fields = {k: v for k, v in payload.items() if k not in ("config", "contents")}
+            if isinstance(dumped, dict):
+                fields.update({k: v for k, v in dumped.items() if k != "system_instruction" or "system_instruction" in own})
+            return fields
+    converse = getattr(model, "_converse_params", None)
+    if callable(converse):
+        try:
+            payload = converse()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            return {k: v for k, v in payload.items() if k not in _MESSAGE_KEYS or k in own}
     build = getattr(model, "_get_request_payload", None)
     if callable(build):
         from langchain_core.messages import HumanMessage
@@ -1192,7 +1444,8 @@ def _vault_middleware(
     lock = threading.Lock()
     holder: List[Redactor] = [] if redactor is None else [redactor]
     # what the model found in each text; the vault is applied again on every call, so values it learned later are covered
-    found: "OrderedDict[Any, List[Any]]" = OrderedDict()
+    # (since 1.7.3: the texts of the last call and at most 256 others, _Kept)
+    found = _Kept()
 
     def get() -> Redactor:
         if not holder:
@@ -1209,19 +1462,15 @@ def _vault_middleware(
         at = getattr(r, "_detect_at", None) if getattr(type(r), "detect", None) is Redactor.detect else None
         settings = getattr(r, "_settings", None) or (lambda: tuple(getattr(r, a, None) for a in _DETECTOR_SETTINGS))
         snapshot = settings()
-        key = (vault.generation, snapshot, text)
-        with lock:
-            spans = found.get(key)
-            if spans is not None:
-                found.move_to_end(key)
-                return spans
+        generation = vault.generation
+        key = (generation, snapshot, text)
+        spans = found.get(key, generation)
+        if spans is not None:
+            return spans
         spans = [s for s in (at(text, snapshot) if callable(at) else r.detect(text)) if wanted is None or s.label in wanted]
         if not callable(at) and snapshot != settings():
             return spans  # another detector, and a setting changed while it read the text: not kept under either
-        with lock:
-            found[key] = spans
-            if len(found) > _CACHE_MAX:
-                found.popitem(last=False)
+        found.put(key, spans, generation)
         return spans
 
     class Call:
@@ -1230,12 +1479,20 @@ def _vault_middleware(
         def __init__(self) -> None:
             self.generation = vault.generation
             self.tags: Set[str] = set()
+            self._apart: List["Call"] = []
 
         def apart(self) -> "Call":
             """The same call (its vault generation) with placeholders of its own, which this call does not restore."""
             other = Call()
             other.generation = self.generation
+            self._apart.append(other)
             return other
+
+        def hid(self) -> bool:
+            """Whether this call, or a call apart from it, put in a placeholder: what a probe asks ("does this hold a
+            known value?"). The placeholders of a call apart are never restored, so they are not in tags; but they show
+            that a known value was there (1.7.3: the string fields of hide_field, read through snapshot and held)."""
+            return bool(self.tags) or any(c.hid() for c in self._apart)
 
     def mask(text: str, call: Call, *, model: bool = False, recall: bool = True) -> str:
         """text as it goes to the model. model: text a model wrote; this vault's placeholders in it stay, what the
@@ -1339,7 +1596,7 @@ def _vault_middleware(
         call.tags.update(tags)
         return out
 
-    def distinct_keys(before: List[Any], after: List[Any]) -> List[Any]:
+    def distinct_keys(before: List[Any], after: List[Any], sep: str = " #") -> List[Any]:
         """The keys of one object after masking, different from one another again where masking made two the same
         ("Al" and "%41l" are both "[PERSON_1]"): the later one gets " #2", " #3", ..., so that no field is lost. Keys
         that were the same before (JSON text can repeat a key) stay the same: each gets what the first of them became."""
@@ -1357,10 +1614,10 @@ def _vault_middleware(
             if key in used and (key != old or key in masked):
                 base = key if isinstance(key, str) else str(key)
                 n = following.get(key, 2)
-                while f"{base} #{n}" in used or f"{base} #{n}" in every:
+                while f"{base}{sep}{n}" in used or f"{base}{sep}{n}" in every:
                     n += 1
                 following[key] = n + 1
-                new = f"{base} #{n}"
+                new = f"{base}{sep}{n}"  # (sep "-" in a map of _STRING_FIELDS, which takes only some characters)
             used.add(new)
             if key != old:
                 masked.add(key)
@@ -1413,7 +1670,7 @@ def _vault_middleware(
         is a known value and in every key, except at the exact paths where a provider defines an identifier, signed or
         encrypted data, a discriminator, a credential or a name it matches (a value there is sent as written, and the
         keys along the path stay), a numeric setting (a number there stays a number) or a JSON schema (read as
-        hide_schema reads it): _SETTINGS_PATHS (since 1.7.2, the Python sibling of release gate 8, item 5: a name such
+        hide_schema reads it; the response format's keeps its top title, which is its name): _SETTINGS_PATHS (since 1.7.2, the Python sibling of release gate 8, item 5: a name such
         as previous_response_id was kept at any depth inside a field a provider defines). Each setting is first built
         into the JSON the provider client writes (_plain), once. In a field a provider defines (_SETTINGS_FIELDS, or a
         field at a path) an object with no JSON form (an httpx.Timeout, a schema's class) stays as it is; in a setting
@@ -1433,7 +1690,7 @@ def _vault_middleware(
             if number(x):
                 return x if ident or any(n.number for n in nodes) else sweep(x, call, None)  # a number that is a known value
             if isinstance(x, dict) and any(n.schema for n in nodes):
-                return hide_schema(x, call)
+                return hide_schema(x, call, any(n.named for n in nodes))
             if isinstance(x, (list, tuple)):
                 return _mapped(x, lambda i, y: walk(y, _path_step(nodes, i)))
             if isinstance(x, dict):
@@ -1449,8 +1706,12 @@ def _vault_middleware(
             names = distinct_keys(keys, [k if s else hide_key(k, call, True) for k, s in zip(keys, steps)])
             out: Dict[str, Any] = {}
             changed = False
+            at_top = len(nodes) == 1 and nodes[0] is _SETTINGS_TREE
             for k, name, s, y in zip(keys, names, steps, x.values()):
-                v = hide_data(_plain(y, True, on), call) if not s and k in _OPTION_DATA else value_of(k, y, s)
+                if not s and at_top and k in _STRING_FIELDS:
+                    v = hide_field(_plain(y, True, on), call, k)
+                else:
+                    v = hide_data(_plain(y, True, on), call) if not s and k in _OPTION_DATA else value_of(k, y, s)
                 changed = changed or v is not y or name != k
                 out[name] = v
             return out if changed or any(type(k) is not str for k in x) else x
@@ -1464,6 +1725,33 @@ def _vault_middleware(
             return members(value, [_SETTINGS_TREE], top)
         except _NotJson as e:
             raise TypeError(f"[newmean-pii] the call was not sent: the model settings hold {e}, which cannot be written as JSON") from None
+
+    def hide_field(value: Any, call: Call, field: str) -> Any:
+        """A map of _STRING_FIELDS (Google labels, Bedrock request metadata), built into plain JSON before: each key and
+        string value with its placeholders without brackets (lowercase in labels), never restored; a number the vault
+        holds fails the call (the provider's client refuses a number there, and a placeholder would turn that request
+        into one it sends). Anything else, as data."""
+        if not isinstance(value, dict):
+            return hide_data(value, call)
+        lower = _STRING_FIELDS[field]
+        apart = call.apart()  # never restored: its placeholders are not the call's own
+
+        def text(s: str) -> str:
+            whole = whole_value(s, apart)
+            return _bare_tags(s, whole if whole is not None else hide_text(s, apart), lower)
+
+        out: Dict[str, Any] = {}
+        keys = distinct_keys(list(value), [text(k) if isinstance(k, str) and k else hide_key(k, call, True) for k in value], "-")
+        for k, key, y in zip(value, keys, value.values()):
+            if isinstance(y, str):
+                out[key] = text(y) if y else y
+            elif isinstance(y, (int, float, Decimal)) and not isinstance(y, bool) and sweep(y, apart, None) is not y:
+                raise TypeError(f'[newmean-pii] the call was not sent: the model settings\' "{field}" hold a number the vault holds at "{k}", '
+                                "where the provider's client takes only a string; a placeholder would turn a request it refuses into one it sends")
+            else:
+                out[key] = hide_data(y, call)
+        same = len(out) == len(value) and all(k in out and out[k] is value[k] for k in value)
+        return value if same else out
 
     def hide_data(value: Any, call: Call) -> Any:
         """The application's metadata in settings or options, built into plain JSON before (_plain): every string, a
@@ -1531,9 +1819,11 @@ def _vault_middleware(
 
     def hide_schema(schema: Any, call: Call, keep_title: bool = False) -> Any:
         """A JSON schema with the known values hidden in its descriptions, titles, comments and examples, through the
-        keywords that hold schemas (properties, items, anyOf, $defs, ...). Property names, literal constraints (const,
-        enum, default, pattern, also objects) and every other keyword stay as written; keep_title: the title of the top
-        schema too (a framework takes it as the name)."""
+        keywords that hold schemas (properties, items, anyOf, $defs, ...). Property names, types, literal constraints
+        (const, enum, default, pattern, format, also objects), required names, numbers and references stay as written
+        (_SCHEMA_KEPT); any other keyword ("x-note", an application's "note") is data, since 1.7.3: its strings, its
+        numbers that are known values and its keys are hidden. keep_title: the title of the top schema too (a framework
+        takes it as the name); the top "name" of a schema given as {"name": ..., "schema": ...} stays."""
 
         def example(x: Any) -> Any:
             # an example is data: its strings and numbers count, its keys are property names
@@ -1558,9 +1848,13 @@ def _vault_middleware(
                     return example(y)
                 if k in _SCHEMA_MAPS:
                     return _mapped(y, lambda _name, s: sub(s))  # a property name, a definition's name -> schema
-                if k in _SCHEMA_SUBSCHEMAS:
+                if k in _SCHEMA_SUBSCHEMAS or k in _SCHEMA_WRAPPERS:
                     return sub(y)
-                return y  # a literal constraint (const, enum, default, pattern), and any other keyword: as written
+                if k in _SCHEMA_KEPT:
+                    return y  # a type, a literal constraint (const, enum, default, pattern), a reference
+                if top and k == "name":
+                    return y  # (the name of a schema given as {"name": ..., "schema": ...}: a response format's)
+                return hide_data(y, call)  # any other keyword: data (since 1.7.3)
 
             return _mapped(x, field)
 
@@ -1813,7 +2107,7 @@ def _vault_middleware(
                         hide_schema(cls.model_json_schema(), probe)
                     except Exception:  # (a class without a JSON schema: the client cannot write it either)
                         continue
-                if probe.tags:
+                if probe.hid():
                     out.append(str(k))
             return out
 
@@ -1838,9 +2132,29 @@ def _vault_middleware(
                 raise fail(left, made + " hidden")
             rewritten(config, made + " as the one JSON that was masked", containers=False)
             return model
+        def untraced(m: Any) -> Any:
+            """m (the model or its copy), when no field of its own holds a value the vault knows other than those that
+            hold at a provider's path (the model's name, a container): else the call fails, naming them. A field the
+            request above did not show is one the middleware cannot follow into the request (since 1.7.3: Bedrock's
+            system prompt and stop sequences, Google's stop sequences), and a class this module was not written against
+            is read the same way. LangChain's own fields (callbacks, tags, run metadata) are not sent to a provider, and
+            a field with no JSON form (a client, a secret) is not read."""
+            if not isinstance(m, BaseModel):
+                return m
+            from langchain_core.language_models import BaseChatModel
+
+            base = set(BaseChatModel.model_fields)
+            own_fields = {k: getattr(m, k, None) for k in type(m).model_fields if k not in base and k != "model_kwargs"}
+            # (values JSON writes, read without changing them: an iterator, such as a fake model's answers, is not read)
+            data = (str, int, float, dict, list, tuple, BaseModel)
+            left = held({k: v for k, v in own_fields.items() if isinstance(v, data) and not isinstance(v, bool)}, lenient=True)
+            if left:
+                raise fail(left, "the middleware cannot follow it into the request to send it hidden")
+            return m
+
         fields = _request_fields_of(model)
         if not fields:
-            return model
+            return untraced(model)
         if not isinstance(model, BaseModel):
             left = held(fields)
             if left:
@@ -1859,7 +2173,7 @@ def _vault_middleware(
                 field = "model_kwargs" if key is None else key
                 raise TypeError(f'[newmean-pii] the call was not sent: the model\'s own request field "{field}" holds a value that cannot be written as JSON') from None
             hidden = hidden if key is None else next(iter(hidden.values()))  # (the one field, whatever its key became)
-            if hidden is value or not (probe.tags or _rewritten(value)):
+            if hidden is value or not (probe.hid() or _rewritten(value)):
                 return value
             call.tags.update(probe.tags)
             return hidden
@@ -1883,7 +2197,9 @@ def _vault_middleware(
             if isinstance(kwargs, dict) and key in kwargs:
                 traced.add(key)
                 continue
-            name = names.get(key)
+            # (a request key in camel case is the field of that name in snake case: Bedrock's requestMetadata is
+            # request_metadata, since 1.7.3)
+            name = names.get(key) or names.get(_snake_case(key))
             if name is None or (key in _MESSAGE_KEYS and key not in own):
                 continue
             value = getattr(model, name, None)
@@ -1902,7 +2218,7 @@ def _vault_middleware(
             raise fail(left, "this model cannot be copied to send it hidden")
         # (a field the copy holds as its snapshot is plain JSON; one it cannot trace is sent as the model holds it)
         rewritten({k: v for k, v in sent.items() if k not in traced}, "the copy cannot send it as the one JSON that was masked")
-        return copy
+        return untraced(copy)
 
     def leaves(items: List[Any], call: Call) -> List[str]:
         """Values of one received document, (key, value, is a number) triples, masked with one detection over all of
@@ -2013,6 +2329,10 @@ def _vault_middleware(
         (_plain: a pydantic model as its dump, made once; a dataclass as its fields; a set as a list; a date in its ISO
         form; bytes as their UTF-8 text; a key as json.dumps writes it). Keys: the vault's known values only (the model
         does not read them); two keys that become the same placeholder stay two fields."""
+        # (data nested deeper than _DEEP: its JSON, masked as a received JSON document is, which reads values, numbers and
+        # keys as below; read back. Since 1.7.3, G16)
+        if _deeper_than(value, _DEEP):
+            return json.loads(received(json.dumps(value, ensure_ascii=False), call))
         items: List[Any] = []
         number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
@@ -2048,7 +2368,7 @@ def _vault_middleware(
 
         return rebuild(value)
 
-    def mask_value(value: Any, call: Call, *, model: bool = True, recall: bool = True) -> Any:
+    def mask_value(value: Any, call: Call, *, model: bool = True, recall: bool = True, depth: int = 0) -> Any:
         """Every string inside a JSON-like value masked (tool-call arguments: as model text); a string that is exactly a
         known value becomes its placeholder whatever its length."""
         if isinstance(value, str):
@@ -2056,12 +2376,20 @@ def _vault_middleware(
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf"):
             # a number that is a value the vault holds (a phone number a model wrote as a number) becomes its placeholder
             return whole_number(json.dumps(value), call) or value
+        # (data nested deeper than _DEEP: its JSON, each string and number masked as above, in the order of the text,
+        # keys as they are; read back. Since 1.7.3, G16. depth: where the walk is, so that only its start looks)
+        if not depth and isinstance(value, (list, tuple, dict)) and _deeper_than(value, _DEEP):
+            text = json.dumps(value, ensure_ascii=False)
+            tokens = [t for t in json_tokens(text) or [] if t[4] != "key"]
+            values = [(whole_number(t[2], call) or t[2]) if t[4] == "number" else mask_value(t[2], call, model=model, recall=recall) for t in tokens]
+            return json.loads(replace_json_strings(text, tokens, values))
+        below = depth + 1
         if isinstance(value, list):
-            return [mask_value(v, call, model=model, recall=recall) for v in value]
+            return [mask_value(v, call, model=model, recall=recall, depth=below) for v in value]
         if isinstance(value, tuple):
-            return tuple(mask_value(v, call, model=model, recall=recall) for v in value)
+            return tuple(mask_value(v, call, model=model, recall=recall, depth=below) for v in value)
         if isinstance(value, dict):
-            return {k: mask_value(v, call, model=model, recall=recall) for k, v in value.items()}
+            return {k: mask_value(v, call, model=model, recall=recall, depth=below) for k, v in value.items()}
         return value
 
     def mask_input(value: Any, tool_call_id: Any, call: Call) -> Any:
@@ -2179,7 +2507,51 @@ def _vault_middleware(
         holds = lambda t: any(len(h.value) >= 6 for h in vault.find(t))
         return not holds(s) and not any(holds(r[0]) for r in escaped_readings(s))
 
-    def sweep(value: Any, call: Call, slot: Optional[_Slot]) -> Any:
+    def deep_sweep(value: Any, call: Call) -> Any:
+        """sweep of data (slot None) with a stack of its own (since 1.7.3, G16): lists, tuples and dicts as sweep and
+        sweep_fields (kind "data") read them, each key and each value in the same order; anything else through sweep."""
+        # a frame: [the container, its keys after masking (None for a list), its items, the next index, what is built]
+        stack: List[List[Any]] = []
+
+        def enter(c: Any) -> None:
+            if isinstance(c, dict):
+                keys = distinct_keys(list(c), [hide_key(k, call, True) for k in c]) if c else []
+                stack.append([c, keys, list(c.items()), 0, {}])
+            else:
+                stack.append([c, None, list(c), 0, []])
+
+        def result(fr: List[Any]) -> Any:
+            c, keys, _items, _i, out = fr
+            if keys is None:
+                return c if all(a is b for a, b in zip(out, c)) else (out if isinstance(c, list) else tuple(out))
+            same = len(out) == len(c) and all(k in out and out[k] is c[k] for k in c)
+            return c if same else out
+
+        def put(fr: List[Any], i: int, y: Any) -> None:
+            if fr[1] is None:
+                fr[4].append(y)
+            else:
+                fr[4][fr[1][i]] = y
+
+        enter(value)
+        while True:
+            fr = stack[-1]
+            i = fr[3]
+            if i < len(fr[2]):
+                fr[3] = i + 1
+                x = fr[2][i][1] if fr[1] is not None else fr[2][i]
+                if isinstance(x, (list, tuple, dict)):
+                    enter(x)
+                else:
+                    put(fr, i, sweep(x, call, None))
+                continue
+            stack.pop()
+            y = result(fr)
+            if not stack:
+                return y
+            put(stack[-1], stack[-1][3] - 1, y)
+
+    def sweep(value: Any, call: Call, slot: Optional[_Slot], depth: int = 0) -> Any:
         """The last pass over a message that is about to be sent: every string in it, whatever field it is in, has the
         values the vault holds hidden (no model call; placeholder-like text stays as it is). It covers what the steps
         before do not know how to read: a block type added later, provider-specific data. slot: value stands where the
@@ -2188,7 +2560,10 @@ def _vault_middleware(
         an object there with a type the slot does not take (a row a tool returned, {"type": "contact", ...}) is data in
         every field but its type and provider options. None: value is data, where every string and key counts, at any
         depth and whatever types its objects give themselves. The message is plain JSON (plain_message), with bytes
-        only as a file block's data. Returns the same object when nothing changed."""
+        only as a file block's data. Returns the same object when nothing changed. depth: how many walks are open (past
+        _DEEP, data is walked by deep_sweep, with a stack of its own; since 1.7.3, G16)."""
+        if depth > _DEEP and slot is None and isinstance(value, (list, tuple, dict)):
+            return deep_sweep(value, call)
         if isinstance(value, str):
             # a string that is a known value as a whole is hidden whatever it looks like; binary data is not text
             hidden = whole_value(value, call) or (value if binary_data(value) else hide(value, call))
@@ -2201,26 +2576,28 @@ def _vault_middleware(
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             # in data, a number that is a known value as a whole (a phone number) becomes its placeholder
             return (whole_number(json.dumps(value), call) or value) if math.isfinite(value) and slot is None else value
+        below = depth + 1
         if isinstance(value, (list, tuple)):
-            out = [sweep(x, call, slot) for x in value]
+            out = [sweep(x, call, slot, below) for x in value]
             return value if all(a is b for a, b in zip(out, value)) else (out if isinstance(value, list) else tuple(out))
         if not isinstance(value, dict):
             return value  # (a boolean or None)
         if slot is None:
-            return sweep_fields(value, call, "data", None)
+            return sweep_fields(value, call, "data", None, depth=below)
         kind = value.get("type")
         if not isinstance(kind, str):
-            return sweep_fields(value, call, "framework" if slot.untyped else "data", None)
+            return sweep_fields(value, call, "framework" if slot.untyped else "data", None, depth=below)
         # in what came from outside, a typed object without its type's own content is a row of data
         if slot.received and not _carries(value):
-            return sweep_fields(value, call, "data", None)
+            return sweep_fields(value, call, "data", None, depth=below)
         # an object with a type that may stand here is the framework's; one with another type is not
         if kind not in (_LANGCHAIN_TYPES if slot.types is None else slot.types):
-            return sweep_fields(value, call, "foreign", None)
-        return value if kind in _SIGNED else sweep_fields(value, call, "framework", kind, received=slot.received)
+            return sweep_fields(value, call, "foreign", None, depth=below)
+        return value if kind in _SIGNED else sweep_fields(value, call, "framework", kind, received=slot.received, depth=below)
 
     def sweep_fields(
-        value: Dict[Any, Any], call: Call, kind: str, of: Optional[str], fields: Optional[Dict[str, _Slot]] = None, received: Union[bool, str] = False
+        value: Dict[Any, Any], call: Call, kind: str, of: Optional[str], fields: Optional[Dict[str, _Slot]] = None, received: Union[bool, str] = False,
+        depth: int = 0,
     ) -> Any:
         """The fields of one object in the last pass. kind: "framework" (an object of the framework of type of; None: an
         object without a type), "data", "foreign" (an object of a type the framework does not have there: every field
@@ -2235,7 +2612,7 @@ def _vault_middleware(
         new: Dict[Any, Any] = {}
         for key, (k, x) in zip(keys, value.items()):
             if kind != "framework":
-                new[key] = sweep(x, call, None) if is_data(k) else (sweep(x, call, fields[k]) if kind == "fields" else x)
+                new[key] = sweep(x, call, None, depth) if is_data(k) else (sweep(x, call, fields[k], depth) if kind == "fields" else x)
             elif k in _NOT_TEXT and (k != "name" or of is None or of in _NAMED) and not (k == "id" and received == "tool" and value.get("source_type") != "id"):
                 # identifiers, references and signed data stay; "name" only where it names a tool or a function (an
                 # object without a type stands where those stand: a tool call, a function). "id": LangChain's
@@ -2246,7 +2623,7 @@ def _vault_middleware(
             else:
                 # a field that holds the framework's objects (the slot chosen by the object's type and the field), or
                 # data ("data": a string is text unless it is binary, base64; bytes that are not UTF-8 are binary)
-                new[key] = sweep(x, call, _slot(of, k, received))
+                new[key] = sweep(x, call, _slot(of, k, received), depth)
         same = len(new) == len(value) and all(k in new and new[k] is value[k] for k in value)
         return value if same else new
 
@@ -2472,6 +2849,15 @@ def _vault_middleware(
             raise TypeError(f"[newmean-pii] the call was not sent: {slot} of a {type(m).__name__} holds {e}, which cannot be written as JSON") from None
         return m.model_copy(update=update) if update else m
 
+    def one_call(request: Any) -> "tuple[Any, int, Dict[str, str], Dict[int, Any]]":
+        """masked_request as one call for what the middleware keeps of the detector (the texts of the last call and 256
+        others, since 1.7.3)."""
+        done = found.begin()
+        try:
+            return masked_request(request)
+        finally:
+            done()
+
     def masked_request(request: Any) -> "tuple[Any, int, Dict[str, str], Dict[int, Any]]":
         call = Call()
         # every data slot is built into plain JSON once, before anything is masked (a pydantic model is dumped once)
@@ -2534,11 +2920,15 @@ def _vault_middleware(
             return f"NewmeanPiiVaultMiddleware[{name}]"
 
         def wrap_model_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
-            masked, generation, values, parsed = masked_request(request)
+            masked, generation, values, parsed = one_call(request)
             return restore_response(handler(masked), generation, values, parsed)
 
         async def awrap_model_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
-            masked, generation, values, parsed = masked_request(request)
+            masked, generation, values, parsed = one_call(request)
             return restore_response(await handler(masked), generation, values, parsed)
+
+        def _kept_texts(self) -> int:
+            """How many texts the detector's results are kept for (for tests: EQ6 b of the 1.7.3 standard)."""
+            return found.count(vault.generation)
 
     return NewmeanPiiVaultMiddleware()

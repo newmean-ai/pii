@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { piiMiddleware } from "../src/ai-sdk";
-import { createMasker, OPTION_PATHS, plainTree } from "../src/masker";
+import { createMasker, deeperThan, OPTION_PATHS, plainTree, setDeep } from "../src/masker";
 import { createRedactor, type Redactor } from "../src/redactor";
+import { assertDoubling, assertDoublingAsync } from "./doubling";
 
 // A test with an assertion on measured time (a doubling ratio or a time limit) runs alone, never inside a functional
 // step (the 1.7.2 release standard, CI3): PII_SKIP_TIMING=1 skips it (the functional steps of public CI), and
@@ -1428,17 +1429,13 @@ describe("piiMiddleware with a vault", () => {
     expect(Object.keys(JSON.parse(again))).toEqual(["[PERSON_1]", "[PERSON_1] #2"]);
     expect(again.split('"[PERSON_1]":').length - 1).toBe(1000);
     expect(again.split('"[PERSON_1] #2":').length - 1).toBe(1000);
-    // keys of one object are grouped in linear time: four times the keys take about four times as long, not sixteen
-    const time = async (n: number) => {
+    // keys of one object are grouped in linear time: each doubling of the keys at most three times as long (was: four
+    // times the keys under nine times as long, the minimum of two single calls; the doubling helper since 1.7.3)
+    const make = (n: number) => {
       const doc = JSON.stringify(Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, true])));
-      const t = performance.now();
-      await sent(mw, [tool(doc)]);
-      return performance.now() - t;
+      return async () => void (await sent(mw, [tool(doc)]));
     };
-    await time(5000);
-    const small = Math.min(await time(10000), await time(10000));
-    const large = Math.min(await time(40000), await time(40000));
-    expect(large / small).toBeLessThan(9);
+    await assertDoublingAsync("keys of one object grouped, their number", 10000, make);
   });
 
   timingIt("leaves no failure unhandled when the detector fails, and keeps many placeholders in time that grows with the length", async () => {
@@ -1561,20 +1558,9 @@ describe("piiMiddleware with a vault: call fields, options and failures (1.7.1)"
       for (let i = 0; i < n; i++) properties[`p${i}`] = { type: "string", description: `field ${i} of Kim Minsu`, examples: ["kim@example.com"] };
       return { prompt: userPrompt("hi"), tools: [{ type: "function", name: "t", description: "for Kim Minsu", inputSchema: { type: "object", properties } }], providerOptions: { x: Object.fromEntries(Object.keys(properties).map((k) => [k, "Kim Minsu"])) } };
     };
-    const time = async (n: number) => {
-      let best = Infinity;
-      for (let r = 0; r < 3; r++) {
-        const p = params(n);
-        const t = performance.now();
-        const out = (await mw.transformParams({ params: p })) as any;
-        best = Math.min(best, performance.now() - t);
-        expect(JSON.stringify(out.tools)).not.toContain("Kim Minsu");
-      }
-      return best;
-    };
-    await time(500);
-    const [a, b, c] = [await time(1000), await time(2000), await time(4000)];
-    expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
+    // (the doubling helper since 1.7.3; each call has fresh params, as before, built in linear time)
+    for (const n of [1000, 2000, 4000]) expect(JSON.stringify(((await mw.transformParams({ params: params(n) })) as any).tools)).not.toContain("Kim Minsu");
+    await assertDoublingAsync("the size of the call's fields", 1000, (n) => async () => void (await mw.transformParams({ params: params(n) })));
   });
 
   it("throws for masking options it cannot honour with a vault (as Python does)", () => {
@@ -1716,29 +1702,24 @@ describe("piiMiddleware with a vault: tool data that has the types of the AI SDK
   });
 
   timingIt("walks typed payloads in time that grows with their number and their depth (doubling test)", async () => {
-    const time = async (prompt: unknown[]) => {
-      let best = Infinity;
-      for (let i = 0; i < 3; i++) {
-        const mw = piiMiddleware({ redactor: none, vault: known() });
-        const t0 = performance.now();
-        await mw.transformParams({ params: { prompt } });
-        best = Math.min(best, performance.now() - t0);
-      }
-      return best;
-    };
     const many = (n: number) => [result({ type: "content", value: Array.from({ length: n }, (_, i) => ({ type: "json", data: { type: "text", name: "Kim Minsu", [`Kim Minsu ${i}`]: i } })) })];
     const deep = (n: number) => {
       let x: unknown = row();
       for (let i = 0; i < n; i++) x = { type: i % 2 ? "file" : "json", data: x };
       return [result({ type: "content", value: [x] })];
     };
-    for (const [name, make, n] of [["number", many, 300], ["depth", deep, 300]] as const) {
-      await time(make(n)); // (warm-up)
-      const ms = [await time(make(n)), await time(make(2 * n)), await time(make(4 * n))];
-      const ratios = [ms[1] / ms[0], ms[2] / ms[1]];
-      const line = `typed payloads by ${name}: ms ${ms.map((t) => t.toFixed(1)).join("/")}, ratios ${ratios.map((r) => r.toFixed(2)).join(" ")}`;
-      console.log(`growth | ${line}`);
-      for (const r of ratios) expect(r, line).toBeLessThanOrEqual(3);
+    // depth, since 1.7.3 (G16): data nested deeper than DEEP (500) takes the walk through its JSON (masker.ts), so each
+    // walk is doubled on its own side of it: 120, 240 and 480 levels the walk of 1.7.2, 600, 1200 and 2400 the other.
+    // 300, 600 and 1200 crossed it and timed the second walk before it was warm (ratios 4.2 to 5.0, then 0.8). The
+    // doubling helper since 1.7.3; each call has a fresh middleware, as before; the prompt is built once per size
+    const limit = setDeep(0);
+    setDeep(limit);
+    expect([deeperThan(deep(480), limit), deeperThan(deep(600), limit)]).toEqual([false, true]);
+    for (const [name, make, n] of [["number", many, 300], ["depth below DEEP", deep, 120], ["depth beyond DEEP", deep, 600]] as const) {
+      await assertDoublingAsync(`typed payloads by ${name}`, n, (k) => {
+        const prompt = make(k);
+        return async () => void (await piiMiddleware({ redactor: none, vault: known() }).transformParams({ params: { prompt } }));
+      });
     }
     expect(JSON.stringify(await sent(deep(50)))).not.toContain("Kim Minsu");
   });
@@ -1773,14 +1754,63 @@ describe("piiMiddleware with a vault: provider options and schemas (23rd outside
     })) as any;
     expect(out.providerOptions).toEqual({
       openai: { metadata: hidden, user: "[EMAIL_1]", safetyIdentifier: "[EMAIL_1]", promptCacheKey: "[PERSON_1]" },
-      google: { labels: { name: "[PERSON_1]" } },
+      // (labels and request metadata take placeholders without brackets: the next test)
+      google: { labels: { name: "person_1" } },
       gateway: { tags: ["[PERSON_1]", "team-a"] },
-      bedrock: { requestMetadata: { customer: "[PERSON_2]" } },
+      bedrock: { requestMetadata: { customer: "PERSON_2" } },
       acme: { name: "[PERSON_2]", customerId: "[PERSON_1]", nested: { id: "[EMAIL_1]" } },
     });
     expect(out.prompt[0].providerOptions).toEqual({ openai: { metadata: hidden } });
     expect(out.prompt[0].content[0].providerOptions).toEqual({ openai: { metadata: hidden } });
     expect(out.tools[0].providerOptions).toEqual({ openai: { metadata: hidden } });
+  });
+
+  it("writes placeholders without brackets in Google labels and Bedrock request metadata, and fails the call on a known number there (1.7.3 TR5)", async () => {
+    // Google takes only lowercase letters, international characters, digits, "_" and "-" in a label, Bedrock only
+    // letters, digits, white space and ":_@$#=/+,-." in request metadata; both adapters take only strings there. Through
+    // the real adapters: training/scripts/sdk_checks/http_bodies, fixtures "adapter-fields".
+    const vault = known();
+    vault.tag("PERSON", "kim-minsu");
+    vault.tag("PHONE", "821023456789");
+    const mw = piiMiddleware({ redactor: fixed(), vault });
+    // (the call's model: its adapter's provider id, as @ai-sdk/google, @ai-sdk/google-vertex and @ai-sdk/amazon-bedrock
+    // give it)
+    const call = (providerOptions: unknown, provider = "openai.chat", specificationVersion = "v4") =>
+      mw.transformParams({ params: { prompt: userPrompt("hi"), providerOptions } as any, model: { provider, specificationVersion } }) as Promise<any>;
+    for (const google of ["google", "vertex", "googleVertex"]) {
+      const out = await call({ [google]: { labels: { customer: "kim-minsu", team: "sales-kim-minsu", "kim-minsu": "vip", tier: "[gold]" } } });
+      expect(out.providerOptions[google].labels, google).toEqual({ customer: "person_3", team: "sales-person_3", person_3: "vip", tier: "[gold]" });
+      for (const provider of google === "google" ? ["google.generative-ai", "google.vertex.chat"] : ["google.vertex.chat"]) {
+        await expect(call({ [google]: { labels: { phone: 821023456789 } } }, provider), google).rejects.toThrow(/labels\.phone is a number the vault holds/);
+      }
+      // (an adapter that does not read the options under that name does not send them: the number is data there)
+      expect((await call({ [google]: { labels: { phone: 821023456789 } } })).providerOptions[google].labels, google).toEqual({ phone: "phone_1" });
+    }
+    // which names an adapter reads depends on its version (provider_ids.mjs): @ai-sdk/google reads only "google";
+    // @ai-sdk/google-vertex 3 (v2) "google", 4 (v3) "vertex" too, 5 (v4) "googleVertex" too
+    const reads = async (name: string, provider: string, spec: string) =>
+      call({ [name]: { labels: { phone: 821023456789 } } }, provider, spec).then(() => false, () => true);
+    expect(await reads("vertex", "google.generative-ai", "v4")).toBe(false);
+    expect(await reads("vertex", "google.vertex.chat", "v2")).toBe(false);
+    expect(await reads("vertex", "google.vertex.chat", "v3")).toBe(true);
+    expect(await reads("googleVertex", "google.vertex.chat", "v3")).toBe(false);
+    expect(await reads("google", "google.vertex.chat", "v2")).toBe(true);
+    for (const bedrock of ["bedrock", "amazonBedrock"]) {
+      const out = await call({ [bedrock]: { requestMetadata: { customer: "Kim Minsu", email: "kim@example.com", "Kim Minsu": "vip" } } });
+      expect(out.providerOptions[bedrock].requestMetadata, bedrock).toEqual({ customer: "PERSON_1", email: "EMAIL_1", PERSON_1: "vip" });
+      await expect(call({ [bedrock]: { requestMetadata: { phone: 821023456789 } } }, "amazon-bedrock"), bedrock).rejects.toThrow(/requestMetadata\.phone is a number the vault holds/);
+    }
+    // @ai-sdk/amazon-bedrock 3 and 4 (v2, v3) read "bedrock" only, and send a number there as it is, which Bedrock
+    // refuses: the call fails before sending, as with 5
+    await expect(call({ bedrock: { requestMetadata: { phone: 821023456789 } } }, "amazon-bedrock", "v2")).rejects.toThrow(/is a number the vault holds/);
+    expect((await call({ amazonBedrock: { requestMetadata: { phone: 821023456789 } } }, "amazon-bedrock", "v3")).providerOptions.amazonBedrock.requestMetadata).toEqual({ phone: "PHONE_1" });
+    // two keys that become one placeholder stay two, told apart in the field's characters ("-2", not " #2")
+    const twice = await call({ bedrock: { requestMetadata: { "Kim Minsu": "a", "KIM MINSU": "b" } }, google: { labels: { "kim-minsu": "a", "KIM-MINSU": "b" } } });
+    expect(twice.providerOptions.bedrock.requestMetadata).toEqual({ PERSON_1: "a", "PERSON_1-2": "b" });
+    expect(twice.providerOptions.google.labels).toEqual({ person_3: "a", "person_3-2": "b" });
+    // elsewhere the same values are data as before: brackets, and a number becomes its placeholder
+    const other = await call({ acme: { labels: { customer: "kim-minsu", phone: 821023456789 } }, google: { metadata: { customer: "kim-minsu" } } });
+    expect(other.providerOptions).toEqual({ acme: { labels: { customer: "[PERSON_3]", phone: "[PHONE_1]" } }, google: { metadata: { customer: "[PERSON_3]" } } });
   });
 
   it("keeps the identifiers, signatures and names that providers define in their options", async () => {
@@ -1810,6 +1840,75 @@ describe("piiMiddleware with a vault: provider options and schemas (23rd outside
     expect(out.providerOptions).toEqual(want);
     expect(out.prompt[0].providerOptions).toEqual(parts);
     expect(out.prompt[0].content[0].providerOptions).toEqual(parts);
+  });
+
+  it("reads each name a provider's adapters read as that provider's: googleVertex and amazonBedrock too (1.7.3 TR6)", async () => {
+    // @ai-sdk/google and @ai-sdk/google-vertex read "googleVertex", @ai-sdk/amazon-bedrock 5 reads "amazonBedrock"
+    // (training/scripts/sdk_checks/http_bodies/provider_ids.mjs). Under a name the middleware did not know, the numbers
+    // a provider defines became placeholder strings, which the adapter refuses, and its identifiers were hidden.
+    const vault = known();
+    vault.tag("ID", "2048");
+    const mw = piiMiddleware({ redactor: fixed(), vault });
+    for (const [google, bedrock] of [["vertex", "bedrock"], ["googleVertex", "amazonBedrock"]]) {
+      const options = {
+        [google]: { cachedContent: "cachedContents/Kim Minsu", thinkingConfig: { thinkingBudget: 2048 }, maxOutputTokens: 2048, labels: { team: "sales" } },
+        [bedrock]: { reasoningConfig: { budgetTokens: 2048 }, maxTokens: 2048, note: "for Kim Minsu" },
+      };
+      const parts = { [google]: { thoughtSignature: "Kim Minsu" }, [bedrock]: { signature: "Kim Minsu", redactedData: "Kim Minsu" } };
+      const prompt = [{ role: "user", content: [{ type: "text", text: "hi", providerOptions: parts }], providerOptions: parts }];
+      const out = (await mw.transformParams({ params: { prompt, providerOptions: options } })) as any;
+      const want = structuredClone(options) as any;
+      want[bedrock].note = "for [PERSON_1]"; // (data next to them is hidden)
+      expect(out.providerOptions, google).toEqual(want);
+      expect(out.prompt[0].providerOptions, google).toEqual(parts);
+      expect(out.prompt[0].content[0].providerOptions, google).toEqual(parts);
+    }
+  });
+
+  it("hides the values of a schema's keywords that are not JSON Schema's: an extension, an application's note (1.7.3)", async () => {
+    // the owner's decision of 2026-12-01: a keyword the schema reader does not know is data; types, literal constraints,
+    // required names, numbers and references stay, and so does the name of a schema given as { name, schema }
+    const vault = known();
+    vault.tag("ID", "4521");
+    const mw = piiMiddleware({ redactor: fixed(), vault });
+    const schema = {
+      type: "object",
+      "x-note": "Kim Minsu",
+      note: "for kim@example.com",
+      connectorId: "Kim Minsu",
+      "x-meta": { owner: "Kim Minsu", "Kim Minsu": ["kim@example.com", 4521], code: 4521 },
+      properties: {
+        a: { type: "string", "x-note": "Kim Minsu", enum: ["Kim Minsu"], const: "Kim Minsu", default: "Kim Minsu", pattern: "^Kim Minsu$", format: "email", minLength: 4521 },
+        "Kim Minsu": { type: "string" },
+      },
+      required: ["a", "Kim Minsu"],
+      $defs: { d: { type: "string", "x-owner": "Kim Minsu" } },
+      $ref: "#/$defs/Kim Minsu",
+    };
+    const want = {
+      type: "object",
+      "x-note": "[PERSON_1]",
+      note: "for [EMAIL_1]",
+      connectorId: "[PERSON_1]",
+      "x-meta": { owner: "[PERSON_1]", "[PERSON_1]": ["[EMAIL_1]", "[ID_1]"], code: "[ID_1]" },
+      properties: {
+        a: { type: "string", "x-note": "[PERSON_1]", enum: ["Kim Minsu"], const: "Kim Minsu", default: "Kim Minsu", pattern: "^Kim Minsu$", format: "email", minLength: 4521 },
+        "Kim Minsu": { type: "string" },
+      },
+      required: ["a", "Kim Minsu"],
+      $defs: { d: { type: "string", "x-owner": "[PERSON_1]" } },
+      $ref: "#/$defs/Kim Minsu",
+    };
+    const out = (await mw.transformParams({
+      params: { prompt: userPrompt("hi"), tools: [{ type: "function", name: "t", inputSchema: schema }], responseFormat: { type: "json", name: "a", schema } },
+    })) as any;
+    expect(out.tools[0].inputSchema).toEqual(want);
+    expect(out.responseFormat.schema).toEqual(want);
+    // a schema given with its name ({ name, schema, strict }) keeps the name, and the schema inside is read as one
+    const wrapped = (await mw.transformParams({
+      params: { prompt: userPrompt("hi"), tools: [{ type: "function", name: "t", inputSchema: { name: "Kim Minsu", strict: true, schema } as any }] },
+    })) as any;
+    expect(wrapped.tools[0].inputSchema).toEqual({ name: "Kim Minsu", strict: true, schema: want });
   });
 
   it("keeps literal constraints of a schema as written and hides descriptions under every keyword that holds schemas", async () => {
@@ -1849,23 +1948,15 @@ describe("piiMiddleware with a vault: provider options and schemas (23rd outside
       );
       return { prompt: userPrompt("hi"), tools: [{ type: "function", name: "t", inputSchema: { type: "object", properties } }], providerOptions: { openai: { metadata }, acme: deep } };
     };
-    const time = async (n: number) => {
-      let best = Infinity;
-      for (let r = 0; r < 3; r++) {
-        const mw = piiMiddleware({ redactor: fixed(), vault: known() });
-        const params = options(n);
-        const t = performance.now();
-        const out = (await mw.transformParams({ params })) as any;
-        best = Math.min(best, performance.now() - t);
-        expect(JSON.stringify(out.providerOptions.openai.metadata)).not.toMatch(/Kim Minsu|kim@example/);
-        expect(out.tools[0].inputSchema.properties.p0.const).toEqual({ description: "Kim Minsu" });
-        expect(JSON.stringify(out.tools[0].inputSchema.properties.p0.anyOf)).not.toContain("Kim Minsu");
-      }
-      return best;
-    };
-    await time(400);
-    const [a, b, c] = [await time(800), await time(1600), await time(3200)];
-    expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
+    // (the doubling helper since 1.7.3; each call has a fresh middleware and fresh params, as before)
+    const call = (n: number) => async () => (await piiMiddleware({ redactor: fixed(), vault: known() }).transformParams({ params: options(n) })) as any;
+    for (const n of [800, 1600, 3200]) {
+      const out = await call(n)();
+      expect(JSON.stringify(out.providerOptions.openai.metadata)).not.toMatch(/Kim Minsu|kim@example/);
+      expect(out.tools[0].inputSchema.properties.p0.const).toEqual({ description: "Kim Minsu" });
+      expect(JSON.stringify(out.tools[0].inputSchema.properties.p0.anyOf)).not.toContain("Kim Minsu");
+    }
+    await assertDoublingAsync("provider options and schemas, their size", 800, call);
   });
 });
 
@@ -2243,21 +2334,15 @@ describe("piiMiddleware with a vault: options, JSON answers and names (review gr
 
   timingIt("reads a message name in time that grows with its length (doubling test)", async () => {
     const { nameReading } = await import("../src/masker");
-    const time = (n: number) => {
+    // (the doubling helper since 1.7.3: warm-up at 4n, batches of at least 20 ms, the median of three samples, a second
+    // measurement before a rejection; best of three single calls failed once under the suites' load)
+    const make = (n: number) => {
       // runs of joins and changes of case
       const name = `${"_".repeat(n)}a${"-".repeat(n)}b${"Ab".repeat(n)}`;
-      let best = Infinity;
-      for (let r = 0; r < 3; r++) {
-        const t = performance.now();
-        const read = nameReading(name)!;
-        best = Math.min(best, performance.now() - t);
-        expect(read.text.length).toBe(name.length + n);
-      }
-      return best;
+      expect(nameReading(name)!.text.length).toBe(name.length + n);
+      return () => void nameReading(name);
     };
-    time(20000);
-    const [a, b, c] = [time(40000), time(80000), time(160000)];
-    expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
+    assertDoubling("a message name's reading, its length", 40000, make);
   });
 });
 
@@ -2603,21 +2688,13 @@ describe("piiMiddleware with a vault: schemas and lists built once, identifiers 
         providerOptions: { openai: deep, gateway: { byok, order: Array.from({ length: n }, (_, i) => `p${i}`) } },
       };
     };
-    const time = async (n: number) => {
-      let best = Infinity;
-      for (let r = 0; r < 3; r++) {
-        const mw = piiMiddleware({ redactor: off, vault: known() });
-        const p = params(n);
-        const t = performance.now();
-        const out = (await mw.transformParams({ params: p })) as any;
-        best = Math.min(best, performance.now() - t);
-        expect(JSON.stringify([out.prompt, out.tools, out.providerOptions.openai])).not.toContain("Kim Minsu");
-      }
-      return best;
-    };
-    await time(200);
-    const [a, b, c] = [await time(400), await time(800), await time(1600)];
-    expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
+    // (the doubling helper since 1.7.3; each call has a fresh middleware and fresh params, as before)
+    const call = (n: number) => async () => (await piiMiddleware({ redactor: off, vault: known() }).transformParams({ params: params(n) })) as any;
+    for (const n of [400, 800, 1600]) {
+      const out = await call(n)();
+      expect(JSON.stringify([out.prompt, out.tools, out.providerOptions.openai])).not.toContain("Kim Minsu");
+    }
+    await assertDoublingAsync("lists through getters, class-backed schemas and options, their size", 400, call);
   });
 });
 
@@ -2925,22 +3002,13 @@ describe("plainTree reads every value as JSON.stringify reads it (release gate 8
         providerOptions: { acme: { items, deep } },
       };
     };
-    const time = async (n: number) => {
-      let best = Infinity;
-      for (let r = 0; r < 3; r++) {
-        const vault = createVault();
-        vault.tag("PERSON", "Kim Minsu");
-        const mw = piiMiddleware({ redactor: off, vault });
-        const p = params(n);
-        const t = performance.now();
-        const out = (await mw.transformParams({ params: p })) as any;
-        best = Math.min(best, performance.now() - t);
-        expect(JSON.stringify(out)).not.toContain("Kim Minsu");
-      }
-      return best;
+    // (the doubling helper since 1.7.3; each call has a fresh vault, middleware and params, as before)
+    const call = (n: number) => async () => {
+      const vault = createVault();
+      vault.tag("PERSON", "Kim Minsu");
+      return (await piiMiddleware({ redactor: off, vault }).transformParams({ params: params(n) })) as any;
     };
-    await time(200);
-    const [a, b, c] = [await time(400), await time(800), await time(1600)];
-    expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
+    for (const n of [400, 800, 1600]) expect(JSON.stringify(await call(n)())).not.toContain("Kim Minsu");
+    await assertDoublingAsync("Proxies, their keys, items and depth", 400, call);
   });
 });

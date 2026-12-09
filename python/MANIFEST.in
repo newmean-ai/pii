@@ -1,6 +1,7 @@
 include README.md README.ko.md LICENSE NOTICE
-include src/newmean_pii/_core.c src/newmean_pii/_core.pyi src/newmean_pii/py.typed
+include src/newmean_pii/_core.c src/newmean_pii/_search.c src/newmean_pii/_search.h src/newmean_pii/_core.pyi src/newmean_pii/py.typed
 recursive-include tests *.py
 prune native-core
 recursive-include tests *.json
+include tests/readings_cases.jsonl
 recursive-include examples *.py

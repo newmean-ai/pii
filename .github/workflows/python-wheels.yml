@@ -419,6 +419,7 @@ jobs:
           wc -l /tmp/texts.jsonl
       - name: D1, D2 - the packaged wheel under QEMU on CPUs without AVX (Nehalem) and without AVX2 (Sandy Bridge)
         run: |
+          sudo apt-get update -q
           sudo apt-get install -y -q qemu-user > /dev/null
           qemu-x86_64 --version | sed -n 1p | tee $OUT/qemu.txt
           cd /tmp/t && /tmp/w/bin/python -c "

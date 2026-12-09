@@ -2,9 +2,10 @@ name: newmean_pii
 description: >-
   Detect and mask personal information (PII) in text on the device, in 54 languages, with the newmean-pii models
   (dart:ffi over a small C engine; nothing is sent anywhere).
-version: 1.7.2
-homepage: https://newmean.ai
+version: 1.7.3
+homepage: https://pii.newmean.ai
 repository: https://github.com/newmean-ai/pii
+documentation: https://github.com/newmean-ai/pii/blob/main/flutter/README.md
 issue_tracker: https://github.com/newmean-ai/pii/issues
 topics:
   - privacy

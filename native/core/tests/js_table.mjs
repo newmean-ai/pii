@@ -7,8 +7,10 @@
 //
 //   node js_table.mjs PACKAGE_DIST MODEL_DIR SIZE VARIANT SENSITIVITY [RELAXED]
 //
+// RELAXED: "1" or "0" forces a build of the engine; "auto" is the package's default on this node (run_tests.py).
+//
 // Without a model: the table steps alone (detectTableSpans of js/src/table.ts, the module bundled into js/dist;
-// node strips its types) on given whole-text spans, the counterpart of pii_cli apply. Input lines also carry
+// node 22.18+ strips its types, an older node gets it compiled by esbuild) on given whole-text spans, the counterpart of pii_cli apply. Input lines also carry
 // "spans": [[cp_start, cp_end, "LABEL", source], ...]; out: {"spans": [[cp_start, cp_end, label, source], ...]}.
 // "plain": true runs the detect steps after combine (finishDetect). User lists as in pii_cli: "allow": [["text", "LABEL" |
 // null], ...], "block": [["text", "LABEL"], ...] (js/src/lists.ts); an invalid list gives {"error": [list, index, reason]}.
@@ -33,25 +35,47 @@ function rowLists(Lists, row) {
 }
 
 if (process.argv[2] === "apply" || process.argv[2] === "lists") {
-  // js/src imports its siblings as "./x.js": map those to the .ts files node strips the types of (node 22.18+; exit 3 on an
-  // older node, which run_tests.py reports as a skip)
-  const { registerHooks } = await import("node:module");
-  if (!registerHooks || !process.features?.typescript) {
-    process.stderr.write(`node ${process.version} cannot import TypeScript sources\n`);
-    process.exit(3);
+  const tableUrl = pathToFileURL(process.argv[3]);
+  const { registerHooks, createRequire } = await import("node:module");
+  let tableMod, listsMod;
+  if (registerHooks && process.features?.typescript) {
+    // js/src imports its siblings as "./x.js": map those to the .ts files node strips the types of (node 22.18+)
+    registerHooks({
+      resolve(spec, ctx, next) {
+        try {
+          return next(spec, ctx);
+        } catch (e) {
+          if (spec.startsWith(".") && spec.endsWith(".js")) return next(spec.slice(0, -3) + ".ts", ctx);
+          throw e;
+        }
+      },
+    });
+    tableMod = await import(tableUrl.href);
+    listsMod = await import(new URL("lists.ts", tableUrl).href);
+  } else {
+    // An older node (Node 20) cannot strip types: the same two sources compiled by esbuild, the bundler js/dist is built
+    // with (types removed, one shared chunk so both see one Lists); exit 3 when esbuild is not there (a skip)
+    let esbuild;
+    try {
+      esbuild = createRequire(new URL("../package.json", tableUrl))("esbuild");
+    } catch {
+      process.stderr.write(`node ${process.version} cannot import TypeScript sources, and js/node_modules has no esbuild\n`);
+      process.exit(3);
+    }
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const outdir = mkdtempSync(join(tmpdir(), "js-table-"));
+    esbuild.buildSync({
+      entryPoints: [fileURLToPath(tableUrl), fileURLToPath(new URL("lists.ts", tableUrl))],
+      bundle: true, splitting: true, format: "esm", platform: "node", outdir, logLevel: "silent",
+    });
+    tableMod = await import(pathToFileURL(join(outdir, "table.js")).href);
+    listsMod = await import(pathToFileURL(join(outdir, "lists.js")).href);
   }
-  registerHooks({
-    resolve(spec, ctx, next) {
-      try {
-        return next(spec, ctx);
-      } catch (e) {
-        if (spec.startsWith(".") && spec.endsWith(".js")) return next(spec.slice(0, -3) + ".ts", ctx);
-        throw e;
-      }
-    },
-  });
-  const { detectTableSpans, finishDetect } = await import(pathToFileURL(process.argv[3]).href);
-  const { Lists } = await import(new URL("lists.ts", pathToFileURL(process.argv[3])).href);
+  const { detectTableSpans, finishDetect } = tableMod;
+  const { Lists } = listsMod;
   const SRC = { 1: "model", 2: "regex", 3: "model+regex", 4: "table", 8: "block" };
   const BITS = { model: 1, regex: 2, "model+regex": 3, table: 4, block: 8 };
   const ALL = ["PERSON", "PERSON_L2", "EMAIL", "PHONE", "ADDRESS", "ID_NUMBER", "FINANCIAL", "ORG", "USERNAME", "URL", "URL_L2", "DATE_OF_BIRTH", "SECRET"];
@@ -100,7 +124,7 @@ async function redactor(labels, words, strict, row = {}) {
   if (!redactors.has(key)) {
     const r = await pkg.createRedactor({
       engine: "builtin",
-      relaxedSimd: relaxed === "1",
+      relaxedSimd: relaxed === "1" ? true : relaxed === "0" ? false : undefined, // "auto": the package's default
       size,
       variant,
       modelUrl: pathToFileURL(`${modelDir}/`).href,

@@ -3,7 +3,10 @@ English | [한국어](README.ko.md)
 # @newmean-ai/pii
 
 Detect and mask personal information in text **inside the browser**, before the text is sent anywhere. A small multilingual
-token-classification model (54 languages) runs in WebAssembly.
+token-classification model (54 languages) runs in WebAssembly, in the browser and in Node.js. To mask PII before a prompt
+reaches OpenAI, Anthropic or any LLM, wrap the model with the [Vercel AI SDK](#vercel-ai-sdk) or
+[LangChain.js](#langchainjs) middleware; with a [vault](#putting-the-values-back-vault), the middleware restores this
+call's placeholders, as the model wrote them, in the answer.
 
 ```bash
 npm install @newmean-ai/pii
@@ -223,8 +226,8 @@ piiMiddleware({
 ```
 
 It works with `generateText`, `streamText` and agents alike, because it changes only the call's prompt (with a vault, also
-some call fields: [below](#fields-outside-the-messages)), and it remembers
-the last 256 texts, so the unchanged history of a conversation is masked once. Masked values are put back into the
+some call fields: [below](#fields-outside-the-messages)), and it keeps the detector's results for the texts of the last
+call and for at most 256 other texts, so the unchanged history of a conversation is masked once. Masked values are put back into the
 response only with a vault ([below](#putting-the-values-back-vault)), and no model finds everything: this lowers what a provider sees, it does not guarantee that nothing gets through.
 
 ## LangChain.js
@@ -417,15 +420,19 @@ read by name. `additional_kwargs` is data too, except its `tool_calls` and `func
 ChatMessage is sent as its placeholder without brackets (`PERSON_1`, a form providers accept there) and is never
 restored. Providers take only letters, digits, `_` and `-` there, so a known value of two or more words is also found
 joined (`Kim_Minsu`, `kim-minsu`, `KimMinsu` for `Kim Minsu`); a one-word value is found as written. An
-OpenAI-compatible `name` in a message's or part's `providerOptions` is written the same way. The `structuredResponse` of
+OpenAI-compatible `name` in a message's or part's `providerOptions` is written the same way. So are Google `labels`
+(`google`, `vertex`, `googleVertex`; in lowercase, `person_1`) and Bedrock `requestMetadata` (`bedrock`,
+`amazonBedrock`) in AI SDK provider options and LangChain.js `modelSettings` (`labels`, `requestMetadata`,
+`request_metadata`), keys too, which those providers take only of such characters; a number the vault holds there
+fails the call where the call's adapter reads it. The `structuredResponse` of
 an agent gets this call's values back. Since 1.7.2 the AI SDK middleware also masks the strings inside JSON tool results
 and the text items of content tool results when `"tool"` is a role (1.6 left them as they were).
 
 ### Fields outside the messages
 
 With a vault, the values the vault holds are also hidden, with no model call, in these fields of a call: tool
-descriptions; schema descriptions, titles and examples; `inputExamples`; provider tool args; the response format; and
-`providerOptions` (the call's, a tool's, a message's or a part's) and, with LangChain.js, `modelSettings`. Those options
+descriptions; schema descriptions, titles and examples; `inputExamples`; provider tool args; the response format's
+description and schema; and `providerOptions` (the call's, a tool's, a message's or a part's) and, with LangChain.js, `modelSettings`. Those options
 are data: every string and key in them (`openai.user`, `promptCacheKey`, a stored prompt's `variables`, `metadata`) and
 every number that is a known value. The exceptions are exact paths, each one where a provider defines an identifier, a
 credential, a numeric setting or a JSON schema (since 1.7.2, release gate 8: a name is kept only at its path). A value
@@ -437,11 +444,11 @@ provider defines) is data, every key and value of it. "`*`" is any one key or in
   `conversation.id`), `promptCacheOptions.comparisonResponseId`, `prompt.id`, `prompt.version`, `logitBias.*`,
   `allowedTools.toolNames.*`; `anthropic` `container` (or `container.id` and `container.skills.*.type`, `.skillId`,
   `.version`), `mcpServers.*.type`, `.name`, `.url`, `.authorizationToken`, `.toolConfiguration.allowedTools.*`,
-  `fallbacks.*.model`; `google` and `vertex` `cachedContent`; `gateway` `order.*`, `only.*`, `models.*`, `byok` (all of
+  `fallbacks.*.model`; `google`, `vertex` and `googleVertex` `cachedContent`; `gateway` `order.*`, `only.*`, `models.*`, `byok` (all of
   it); `openrouter` `provider` (all of it), `models.*`.
 - AI SDK `providerOptions` of a message or a part: `openai` and `azure` `itemId`, `reasoningEncryptedContent`,
   `additionalTools.*.type`, `.name`; `anthropic` `signature`, `redactedData`, `toolChanges.*.type`, `.toolName`,
-  `.tool.type`, `.tool.id`, `.tool.name`; `bedrock` `signature`, `redactedData`; `google` and `vertex`
+  `.tool.type`, `.tool.id`, `.tool.name`; `bedrock` and `amazonBedrock` `signature`, `redactedData`; `google`, `vertex` and `googleVertex`
   `thoughtSignature`.
 - AI SDK provider tools' `args`, by the tool's id without its date (`anthropic.web_search_20250305` is
   `anthropic.web_search`): `openai.mcp` `serverLabel`, `serverUrl`, `connectorId`, `authorization`, `headers.*`,
@@ -461,7 +468,9 @@ provider defines) is data, every key and value of it. "`*`" is any one key or in
   `function_call` (all of it), the built-in tools' `tools.*.server_label`, `.server_url`, `.connector_id`,
   `.authorization`, `.headers.*`, `.allowed_tools` (all of it), `.require_approval` (all of it), `.vector_store_ids.*`,
   `.container`, `.container.file_ids.*`, `.filters.allowed_domains.*`, `.filters.blocked_domains.*`,
-  `.allowed_domains.*`, `.blocked_domains.*`, and `logit_bias.*`, `logitBias.*`, `headers.*`.
+  `.allowed_domains.*`, `.blocked_domains.*`, and `logit_bias.*`, `logitBias.*`, `headers.*`; in message-like
+  settings, `system.*.type`, `system.*.cache_control.type`, and `input` and `instructions` `*.type`,
+  `*.content.*.type`, `*.summary.*.type`, `*.encrypted_content`.
 - Numbers that stay numbers: `maxTokens`, `max_tokens`, `maxOutputTokens`, `max_output_tokens`,
   `maxCompletionTokens`, `max_completion_tokens`, `max_tokens_to_sample`, `temperature`, `topP`, `top_p`, `topK`,
   `top_k`, `minP`, `min_p`, `seed`, `frequencyPenalty`, `frequency_penalty`, `presencePenalty`, `presence_penalty`,
@@ -469,23 +478,28 @@ provider defines) is data, every key and value of it. "`*`" is any one key or in
   `top_logprobs`, `budgetTokens`, `budget_tokens`, `thinkingBudget`, `thinking_budget`, `maxToolCalls`,
   `max_tool_calls`, `maxRetries`, `max_retries`, `timeout`, `dimensions`, `numCtx`, `num_ctx`, `numPredict` and
   `num_predict` directly under a provider the middleware knows (AI SDK: `openai`, `azure`, `anthropic`, `google`,
-  `vertex`, `bedrock`, `mistral`, `groq`, `xai`, `deepseek`, `cohere`, `perplexity`, `fireworks`, `togetherai`,
-  `cerebras`, `deepinfra`, `gateway`, `openrouter`, `openaiCompatible`, `ollama`, `huggingface`, `baseten`, `vercel`,
-  `alibaba`, `moonshotai`), at the top of `modelSettings` and under its `generationConfig` and `generation_config`;
-  and `anthropic.thinking.budgetTokens`, `anthropic.taskBudget.total`, `.remaining`, `anthropic.fallbacks.*.max_tokens`,
-  `google` and `vertex` `thinkingConfig.thinkingBudget`, `bedrock.reasoningConfig.budgetTokens`, the settings'
+  `vertex`, `googleVertex`, `bedrock`, `amazonBedrock`, `mistral`, `groq`, `xai`, `deepseek`, `cohere`, `perplexity`,
+  `fireworks`, `togetherai`, `cerebras`, `deepinfra`, `gateway`, `openrouter`, `openaiCompatible`, `ollama`,
+  `huggingface`, `baseten`, `vercel`, `alibaba`, `moonshotai`), at the top of `modelSettings` and under its
+  `generationConfig`, `generation_config`, `inferenceConfig`, `inference_config`, `additionalModelRequestFields`,
+  `additional_model_request_fields` and `options`; and `anthropic.thinking.budgetTokens`, `anthropic.taskBudget.total`,
+  `.remaining`, `anthropic.fallbacks.*.max_tokens`, `google`, `vertex` and `googleVertex`
+  `thinkingConfig.thinkingBudget`, `bedrock` and `amazonBedrock` `reasoningConfig.budgetTokens`, the settings'
   `thinking.budget_tokens`, `thinking.budgetTokens`, `thinkingConfig.thinkingBudget`,
-  `thinking_config.thinking_budget`, and the tools' `openai.file_search` `maxNumResults`, `ranking.scoreThreshold`,
+  `thinking_config.thinking_budget`, `generationConfig.thinkingConfig.thinkingBudget`,
+  `generation_config.thinking_config.thinking_budget`, `additionalModelRequestFields.thinking.budget_tokens`,
+  `additional_model_request_fields.thinking.budget_tokens`, and the tools' `openai.file_search` `maxNumResults`, `ranking.scoreThreshold`,
   `openai.image_generation` `outputCompression`, `partialImages`, `anthropic.web_search` and `anthropic.web_fetch`
   `maxUses`, `anthropic.web_fetch` `maxContentTokens`, `anthropic.computer` `displayWidthPx`, `displayHeightPx`,
   `displayNumber`. A string at those paths is still read.
-- JSON schemas, read as the schemas above are (property names and literal constraints as written; a Zod or Standard
+- JSON schemas, read as the schemas above are (property names, types and literal constraints as written, a keyword
+  JSON Schema does not have hidden as data; a Zod or Standard
   Schema object stays, for the framework writes it): the settings' `response_format.json_schema.schema`,
   `text.format.schema`, `tools.*.parameters`, `tools.*.input_schema`, `tools.*.function.parameters`,
   `functions.*.parameters`, `responseSchema`, `response_schema`, `responseJsonSchema`, `response_json_schema`,
   `output_format.schema`, `outputFormat.schema`, `output_config.format.schema`, `outputConfig.format.schema`,
   `generationConfig.responseSchema`, `generationConfig.responseJsonSchema`, `generation_config.response_schema`,
-  `generation_config.response_json_schema`; a message's `openai.additionalTools.*.parameters` and
+  `generation_config.response_json_schema`; a message's `openai` and `azure` `additionalTools.*.parameters` and
   `anthropic.toolChanges.*.tool.inputSchema`; `openai.tool_search` `parameters`.
 
 Where the call's own AI SDK adapter takes only a string (OpenAI's `user`, `safetyIdentifier` and `promptCacheKey`,
@@ -494,7 +508,12 @@ a number that is a known value fails the call with nothing sent: the adapter ref
 string would turn that request into one it sends. Elsewhere such a number is sent as its placeholder. LangChain's own call options in `modelSettings` (`signal`,
 `callbacks`, `configurable`, ...) are not sent and stay as they are. Tool names (the AI SDK's `tools[].name` and
 `toolChoice`), schema property names, `enum`, `const`, `default` and `pattern`, the call's headers and
-`providerMetadata` stay as written. New values are not looked for in these fields: keep
+`providerMetadata` stay as written. So do the AI SDK response format's `name` (`schemaName`; OpenAI's
+`response_format.json_schema.name` and `text.format.name`) and the keys of the objects in a schema's `examples` and in
+`inputExamples` (their strings and numbers are hidden): like tool names and property names, these are identifiers the
+provider requires, and an example's keys are the property names of its schema. In a schema, so do its types, `format`,
+`required`, numeric limits and references (`$ref`, `$id`, `$schema`); since 1.7.3 any keyword JSON Schema does not have
+(`x-note`, an application's own `note`) is data, its strings, known numbers and keys hidden. New values are not looked for in these fields: keep
 personal information out of them. When the messages of a call hold placeholders, the schema of a JSON answer goes to the
 provider without `format` and `pattern` (a date or an e-mail field cannot hold `[DATE_OF_BIRTH_1]`), and the answer is
 checked against your schema after its values are back. With LangChain.js, a tool whose description or schema holds a
@@ -594,7 +613,8 @@ The middlewares also find:
   shares its vault, so build the middleware per conversation. The vault is not part of LangGraph's checkpointer: keep
   `vault.toJSON()` next to the conversation yourself.
 - The vault has no size limit. The middleware keeps a record of the 4,096 answers and tool calls used last (older ones
-  are then searched loosely: more masking, never less) and the model's spans for the last 256 texts.
+  are then searched loosely: more masking, never less) and the detector's results for the texts of the last call and for
+  at most 256 other texts.
 - Spans are kept per vault generation and `sensitivity` (taken when `detect` is called), and the vault is applied
   again on every call, so a value learned later also covers text masked before. A value learned from a text is masked
   wherever it occurs in that text on the first call, and what the model finds inside a known value or a larger merged
@@ -628,12 +648,17 @@ The middlewares also find:
   `output_format`, where this middleware does not take off `format` and `pattern` (the values are hidden); and from
   1.2.3 to 1.5.0 the agent's state, written as JSON, leaves out what a tool returned as a class instance, with or
   without this middleware.
-- **Time.** The vault's work grows with the length of the text times the number of known values. Large data with
-  thousands of known values is slower. With 2,000 known values, 2,000 JSON rows (181 KB) took 2.0 to 2.1 s per call,
-  4,000 rows (362 KB) 4.0 to 4.2 s, 1 MB of prose 4.7 to 4.8 s, and 512 KB of nested encodings (percent and form encodings,
-  Unicode escapes, JSON in JSON) 9.1 to 9.2 s (vault work only, no model; the median of three calls, in each of two
-  runs, on an Apple M5 Pro with Node 25). A faster search, under 1 s per call for 1 MB with 2,000 known values in
-  every shape, is planned for 1.7.3.
+- **Time.** Since 1.7.3 the vault searches all its known values in one pass over a text. With 2,000 known values
+  held in the vault before the call, every call on 1 MiB took at most 0.79 s, in each of six shapes: prose, log
+  lines, JSON text, JSON data, nested encodings (percent and form encodings, Unicode escapes, JSON in JSON) and keys
+  that are known values. The slowest median per shape: prose 0.08 s, log lines 0.13 s, JSON text
+  0.19 s, JSON data 0.20 s, nested encodings 0.77 s, keys 0.13 s. Holding
+  the values takes time too: a new vault, its 2,000 `tag` calls and the first call, timed together, took at most
+  0.89 s (nested encodings, mixed values). With 500, 1,000 and 2,000 mixed known values, 1 MiB of nested encodings took
+  0.72, 0.74 and 0.79 s (the AI SDK middleware, the median of three calls). Vault work only,
+  no model: the AI SDK middleware and the LangChain.js middleware, each with 2,000 names and with 2,000 mixed values
+  (names in four scripts, e-mail addresses, phone numbers, id numbers and postal addresses); ten calls each (two runs
+  of five) on an Apple M5 Pro with Node 25.9.0, 2026-12-09.
 
 ## Development
 

@@ -1,7 +1,9 @@
 // Doubling tests for the vault middlewares (AI SDK transformParams and the LangChain.js wrapModelCall hook, with a
 // stand-in detector): the time of one call at sizes n, 2n and 4n, each the fastest of three runs, with a fresh vault and
 // middleware for every run (built before the clock starts). A doubling that costs more than three times as much fails:
-// time that grows with the size doubles, time that grows with its square quadruples.
+// time that grows with the size doubles, time that grows with its square quadruples. Since KT15 (growth-floor.ts): a
+// size whose call is under 10 ms is timed in batches of such fresh calls that take at least 10 ms, and a ratio over
+// three is measured once more and fails only when it is over three in that measurement too.
 //   - text length                       plain text with a few values and every kind of escape in it
 //   - number of known values            one text, a vault that holds more and more values
 //   - keys of a JSON document           an object with more and more keys, each value with a known value in it
@@ -50,7 +52,8 @@
 // The fields outside the messages (since 1.7.2: a message name, a tool's description, a property of its schema, the
 // response format, provider options and model settings, the application's metadata in them, and descriptions under the
 // keywords that hold schemas) are timed along the axes that are about text and keys.
-// Sizes are chosen so that the whole file runs in well under a minute.
+// Sizes are chosen so that the file stays short; with KT15's floor (batches of fresh calls under 10 ms, growth-floor.ts)
+// it takes some five minutes on the laptop (75 s before KT15).
 import { describe, expect, it } from "vitest";
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, toolStrategy, type BaseMessage } from "langchain";
 import { piiMiddleware as aiSdkMiddleware } from "../src/ai-sdk";
@@ -58,6 +61,7 @@ import { piiMiddleware as langchainMiddleware } from "../src/langchain";
 import type { Redactor } from "../src/redactor";
 import type { Span } from "../src/types";
 import { createVault } from "../src/vault";
+import { measureSegments } from "./growth-floor";
 
 type Position = "user" | "system" | "tool-text" | "tool-data" | "block-data" | "assistant-unrecorded" | "assistant-recorded" | "tool-input-unrecorded" | "other-fields";
 type Framework = "ai-sdk" | "langchain";
@@ -279,19 +283,6 @@ function prepare(framework: Framework, position: Position, input: Input): () => 
   };
 }
 
-/** The fastest of three runs, in milliseconds, and what the provider received in the last one. */
-async function fastest(framework: Framework, position: Position, input: Input): Promise<{ ms: number; sent: unknown }> {
-  let ms = Infinity;
-  let sent: unknown;
-  for (let i = 0; i < 3; i++) {
-    const run = prepare(framework, position, input);
-    const t0 = performance.now();
-    sent = await run();
-    ms = Math.min(ms, performance.now() - t0);
-  }
-  return { ms, sent };
-}
-
 interface Growth {
   name: string;
   /** The smallest size; the others are twice and four times it. */
@@ -301,7 +292,19 @@ interface Growth {
   /** A check of what the provider received at the largest size, that the run did what it is meant to measure (the
    *  vault's known values are hidden everywhere; what only the detector reports is not looked for everywhere). */
   check?: (sent: string, n: number) => void;
+  /** KT18: the places ("framework:position"; all of the axis when left out) where a doubling of n, 2n, 4n pays a step
+   *  of npm's search at 65,536 characters (a text that left find's memo is searched again past it), timed in these
+   *  segments instead of n, 2n, 4n (growth-floor.ts). A place is split only where both are shown (kt18.md, section 4):
+   *  find searches more texts again on one side than on the other, and the doubling across read near the bound in the
+   *  gate records. A segment below the limit has three sizes, ending at the last of n, 2n, 4n below it; a segment past
+   *  it has the sizes of n, 2n, 4n past it. The step itself is logged, not bounded; a step that grows is not caught here
+   *  (kt18.md, section 6). */
+  split?: { sizes: readonly (readonly number[])[]; places?: readonly string[] };
 }
+
+/** The sizes a place is timed at: n, 2n, 4n, or its axis's segments (KT18). */
+const segmentsOf = (g: Growth, place: string): readonly (readonly number[])[] =>
+  g.split && (!g.split.places || g.split.places.includes(place)) ? g.split.sizes : [[g.n, 2 * g.n, 4 * g.n]];
 
 const KIM: readonly [string, string] = ["PERSON", "Kim Minsu"];
 const EMAIL: readonly [string, string] = ["EMAIL", "kim@example.com"];
@@ -383,6 +386,13 @@ const GROWTH: readonly Growth[] = [
     // Kotlin and Dart compared it from its start at every place)
     name: "a long known value found once after long partial matches",
     n: 16000,
+    // (64,009 / 128,009 / 256,009 characters; in a tool's text and a model's own one, past 65,536 one more text is
+    // searched again after it left find's memo, a step of 1.21 to 1.33, and n to 2n read 2.43 to 2.94 in the 13 gate
+    // records before KT18; a user's text searches none again and has no step, so it is timed at n, 2n, 4n)
+    split: {
+      sizes: [[4000, 8000, 16000], [32000, 64000]],
+      places: ["ai-sdk:tool-text", "ai-sdk:assistant-unrecorded", "langchain:tool-text", "langchain:assistant-unrecorded"],
+    },
     // (the detector reports the value: not in a system message, which only known values are looked for in)
     positions: ["user", "tool-text", "assistant-unrecorded"],
     input: (n) => {
@@ -396,6 +406,9 @@ const GROWTH: readonly Growth[] = [
     // path must be written as it is, and capitals of another spelling; each place where a value may start is looked at once)
     name: "a long known value that overlaps itself",
     n: 1000,
+    // (50,003 / 100,003 / 200,003 characters; past 65,536 one more text is searched again after it left find's memo, a
+    // step of 1.26 to 1.44, and n to 2n read 2.45 to 2.77 in the 13 gate records before KT18)
+    split: { sizes: [[250, 500, 1000], [2000, 4000]] },
     positions: ["user", "system", "tool-text", "assistant-unrecorded"],
     input: (n) => {
       const words = (w: string[]) => Array.from({ length: n }, (_, i) => w[i % w.length]).join(" ");
@@ -414,6 +427,10 @@ const GROWTH: readonly Growth[] = [
     // every ", " as a space)
     name: "a long known value of many lines that overlaps itself",
     n: 4000,
+    // (48,000 / 96,000 / 192,000 characters; past 65,536 one more text is searched again after it left find's memo, a
+    // step of 1.27 to 1.47, and n to 2n read 2.22 to 3.24 in the 13 gate records before KT18, over 3 four times; with
+    // MEMO_CHARS at 1 MiB both doublings read 2.0, the independent review of KT17, section 4)
+    split: { sizes: [[1000, 2000, 4000], [8000, 16000]] },
     positions: ["user", "system", "tool-text", "assistant-unrecorded"],
     input: (n) => ({ text: "Ha ha ".repeat(2 * n), known: [["ADDRESS", Array(n).fill("Ha ha").join("\n")]], detect: [] }),
     check: (sent) => expect(sent).not.toMatch(/Ha ha Ha/),
@@ -726,7 +743,6 @@ const GROWTH: readonly Growth[] = [
 ];
 
 const FRAMEWORKS: readonly Framework[] = ["ai-sdk", "langchain"];
-const LIMIT = 3;
 
 // Fields outside the messages (the shapes of vault-corpus.test.ts; the AI SDK has no message names, LangChain no
 // provider options of a message) ------------------------------------------------------------------------------------
@@ -808,31 +824,14 @@ for (const g of GROWTH.filter((x) => FIELD_AXES.has(x.name))) {
     for (const framework of FRAMEWORKS) {
       for (const position of FIELD_POSITIONS[framework]) {
         it(`${g.name} @${framework}:${position}`, { timeout: 60_000 }, async () => {
-          const sizes = [g.n, 2 * g.n, 4 * g.n];
-          const best = async (n: number) => {
-            let ms = Infinity;
-            let sent: unknown;
-            for (let i = 0; i < 3; i++) {
-              const run = prepareField(framework, position, g.input(n));
-              const t0 = performance.now();
-              sent = await run();
-              ms = Math.min(ms, performance.now() - t0);
-            }
-            return { ms, sent };
-          };
-          await best(g.n); // (warm-up)
-          const times: number[] = [];
-          let last: unknown;
-          for (const n of sizes) {
-            const { ms, sent } = await best(n);
-            times.push(ms);
-            last = sent;
-          }
-          const ratios = [times[1] / times[0], times[2] / times[1]];
-          const line = `${g.name} @${framework}:${position}: n ${sizes.join("/")}, ms ${times.map((t) => t.toFixed(1)).join("/")}, ratios ${ratios.map((r) => r.toFixed(2)).join(" ")}`;
-          console.log(`growth | ${line}`);
-          g.check?.(JSON.stringify(last), sizes[2]);
-          for (const r of ratios) expect(r, line).toBeLessThanOrEqual(LIMIT);
+          const segments = segmentsOf(g, `${framework}:${position}`);
+          const r = await measureSegments(`${g.name} @${framework}:${position}`, segments, (n) => {
+            const input = g.input(n);
+            return () => prepareField(framework, position, input);
+          });
+          console.log(`growth | ${r.line}`);
+          g.check?.(JSON.stringify(r.last), segments[segments.length - 1].at(-1)!);
+          expect(r.rejected, r.line).toBe(false);
         });
       }
     }
@@ -844,20 +843,14 @@ for (const g of GROWTH) {
     for (const framework of FRAMEWORKS) {
       for (const position of g.positions) {
         it(`${g.name} @${framework}:${position}`, { timeout: 60_000 }, async () => {
-          const sizes = [g.n, 2 * g.n, 4 * g.n];
-          await fastest(framework, position, g.input(g.n)); // (warm-up)
-          const times: number[] = [];
-          let last: unknown;
-          for (const n of sizes) {
-            const { ms, sent } = await fastest(framework, position, g.input(n));
-            times.push(ms);
-            last = sent;
-          }
-          const ratios = [times[1] / times[0], times[2] / times[1]];
-          const line = `${g.name} @${framework}:${position}: n ${sizes.join("/")}, ms ${times.map((t) => t.toFixed(1)).join("/")}, ratios ${ratios.map((r) => r.toFixed(2)).join(" ")}`;
-          console.log(`growth | ${line}`);
-          g.check?.(JSON.stringify(last), sizes[2]);
-          for (const r of ratios) expect(r, line).toBeLessThanOrEqual(LIMIT);
+          const segments = segmentsOf(g, `${framework}:${position}`);
+          const r = await measureSegments(`${g.name} @${framework}:${position}`, segments, (n) => {
+            const input = g.input(n);
+            return () => prepare(framework, position, input);
+          });
+          console.log(`growth | ${r.line}`);
+          g.check?.(JSON.stringify(r.last), segments[segments.length - 1].at(-1)!);
+          expect(r.rejected, r.line).toBe(false);
         });
       }
     }

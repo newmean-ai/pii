@@ -136,14 +136,19 @@
     "skipped": 0,
     "xfailed": 0
    },
+   "test/search-growth.test.ts": {
+    "passed": 6,
+    "skipped": 0,
+    "xfailed": 0
+   },
    "test/ai-sdk.test.ts": {
     "passed": 12,
-    "skipped": 119,
+    "skipped": 122,
     "xfailed": 0
    },
    "test/langchain.test.ts": {
     "passed": 1,
-    "skipped": 81,
+    "skipped": 82,
     "xfailed": 0
    },
    "test/regex.test.ts": {
@@ -153,7 +158,7 @@
    },
    "test/vault.test.ts": {
     "passed": 2,
-    "skipped": 80,
+    "skipped": 81,
     "xfailed": 0
    }
   },
@@ -168,8 +173,23 @@
     "skipped": 0,
     "xfailed": 0
    },
+   "tests/test_search_growth.py": {
+    "passed": 15,
+    "skipped": 0,
+    "xfailed": 0
+   },
    "tests/test_langfuse.py": {
     "passed": 19,
+    "skipped": 0,
+    "xfailed": 0
+   },
+   "tests/test_vault.py": {
+    "passed": 14,
+    "skipped": 0,
+    "xfailed": 0
+   },
+   "tests/test_regex.py": {
+    "passed": 1,
     "skipped": 0,
     "xfailed": 0
    }

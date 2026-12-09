@@ -201,7 +201,7 @@ jobs:
   timing:
     if: github.repository == 'newmean-ai/pii' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -236,6 +236,13 @@ jobs:
       - name: Python test_review_docs_growth.py
         working-directory: python
         run: PYTHONPATH=src "$RUNNER_TEMP/py-current/bin/python" -m pytest -q -p no:cacheprovider -p no:warnings -rs tests/test_review_docs_growth.py --junitxml="$RUNNER_TEMP/out/python-review-docs-growth.xml"
+      # 1.7.3: the doubling tests of the faster search (public since PT1), each file alone
+      - name: npm search-growth.test.ts
+        working-directory: js
+        run: npx vitest run test/search-growth.test.ts --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/out/npm-search-growth.xml"
+      - name: Python test_search_growth.py
+        working-directory: python
+        run: PYTHONPATH=src "$RUNNER_TEMP/py-current/bin/python" -m pytest -q -p no:cacheprovider -p no:warnings -rs tests/test_search_growth.py --junitxml="$RUNNER_TEMP/out/python-search-growth.xml"
       # the timing tests inside functional files, each file alone, nothing else of it (PII_TIMING_ONLY=1: vitest's only)
       - name: npm ai-sdk.test.ts, its timing tests
         working-directory: js
@@ -260,6 +267,14 @@ jobs:
       - name: Python test_langfuse.py, its timing tests
         working-directory: python
         run: PYTHONPATH=src "$RUNNER_TEMP/py-current/bin/python" -m pytest -q -p no:cacheprovider -p no:warnings -rs -m timing tests/test_langfuse.py --junitxml="$RUNNER_TEMP/out/python-langfuse-timing.xml"
+      # 1.7.3: the timing tests of test_vault.py and test_regex.py; the functional steps skip them (PII_SKIP_TIMING=1)
+      # and until 1.7.3 no step ran them
+      - name: Python test_vault.py, its timing tests
+        working-directory: python
+        run: PYTHONPATH=src "$RUNNER_TEMP/py-current/bin/python" -m pytest -q -p no:cacheprovider -p no:warnings -rs -m timing tests/test_vault.py --junitxml="$RUNNER_TEMP/out/python-vault-timing.xml"
+      - name: Python test_regex.py, its timing tests
+        working-directory: python
+        run: PYTHONPATH=src "$RUNNER_TEMP/py-current/bin/python" -m pytest -q -p no:cacheprovider -p no:warnings -rs -m timing tests/test_regex.py --junitxml="$RUNNER_TEMP/out/python-regex-timing.xml"
       - name: No timing test skipped
         run: |
           python python/tests/gen_vault_ci_expected.py check npm-timing "$RUNNER_TEMP"/out/npm-*.xml --summary "$RUNNER_TEMP/out/npm-timing.json"

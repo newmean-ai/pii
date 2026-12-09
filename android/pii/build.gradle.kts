@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "ai.newmean"
-version = "1.7.2"
+version = "1.7.3"
 
 // The native core lives in the repository's native/core and is compiled from there (never copied).
 val coreDir = rootProject.layout.projectDirectory.dir("../native/core")
@@ -182,7 +182,7 @@ publishing {
             afterEvaluate { from(components["release"]) }
             pom {
                 name = "newmean-pii"
-                description = "On-device multilingual PII detection and masking with the newmean-pii models (Android)."
+                description = "On-device multilingual PII detection and masking with the newmean-pii models (Android): mask personal information before text reaches an LLM, a log or a server."
                 url = "https://github.com/newmean-ai/pii"
                 licenses {
                     license {

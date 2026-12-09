@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyRedaction, modelValues, redactReadings, redactWithVault, vaultUnchanged, withVaultSpans } from "../src/redactor";
 import { applyVault, createVault, escapedReadings, escapeTags, jsonEscapesView, jsonTokens, plainNumber, restoreAnswer, restoreJson, unchangedLength, vaultReach, type Vault } from "../src/vault";
 import type { Span } from "../src/types";
+import { assertDoubling } from "./doubling";
 
 const span = (text: string, value: string, label: string, from = 0): Span => {
   const start = text.indexOf(value, from);
@@ -232,6 +233,50 @@ describe("vault: fifth review", () => {
     const out = redactReadings(text, [], v, { through: { view, found: [{ start: at, end: at + 7, label: "PERSON", source: "model" }] } }); // "José 😀"
     expect(out.text).toBe('say "[PERSON_1]\\n" and "plain"');
     expect(v.value("[PERSON_1]")).toBe("José 😀");
+  });
+
+  it("applies a hit again where a value merged by find took its place since (1.7.2's vault, byte for byte)", () => {
+    // (1.7.3, after 054ab41: a reading's merge of the found '\"' and the known '"Kim"' takes the exact place of
+    // '"Kim"' with a value the vault does not hold; 1.7.2 applies '"Kim"' again from the next reading and learns nothing
+    // more, and so must 1.7.3: the output and the vault are those of BASE172)
+    const BS = String.fromCharCode(92);
+    const v = createVault();
+    v.tag("PERSON", '"Kim"');
+    const text = BS + "x9E" + BS + '"' + BS + BS + '"Kim' + BS + '"';
+    const view = jsonEscapesView(text)!;
+    const out = redactReadings(text, [], v, { loose: true, through: { view, found: [{ start: 1, end: 3, label: "USERNAME", source: "model" }] } });
+    expect(out).toEqual({ text: BS + "x9E[USERNAME_1][PERSON_1]", tags: ["[USERNAME_1]", "[PERSON_1]"] });
+    expect(JSON.stringify(v)).toBe(
+      '{"entries":[{"tag":"[PERSON_1]","label":"PERSON","value":"' + BS + '"Kim' + BS + '""},{"tag":"[USERNAME_1]","label":"USERNAME","value":"' +
+        BS + BS + BS + '""}],"replays":[],"counters":{"PERSON":1,"USERNAME":1},"local":["[USERNAME_1]"]}',
+    );
+  });
+
+  it("applies a hit again where a range merged over escapes reached its place (1.7.2's vault, byte for byte)", () => {
+    // (1.7.3, after 054ab41: a range merged over whole escapes in one reading reaches into the range of a hit applied
+    // before, so the ranges are no longer apart; 1.7.2 applies that hit again from the next reading and merges the two,
+    // and so must 1.7.3. Generated cases of the Python tests, seed 6, case 3828, cut down)
+    const BS = String.fromCharCode(92);
+    const v = createVault();
+    v.tag("PERSON", "José");
+    const escaped = BS + "c2" + BS + "xa0Jos" + BS + "xc3" + BS + "xa9";
+    const text = "}[(Kim)-1＋\nKim%20Minsu\n" + BS + "u0020 AB-12 \n_id:'[ID_NUMBER_2]E AB-12 " + escaped;
+    const found: Span[] = [{ start: 64, end: 67, label: "ID_NUMBER", source: "model" }, { start: 68, end: 74, label: "ORG", source: "model" }];
+    const out = redactReadings(text, found, v);
+    const head = text.slice(0, text.length - escaped.length).replace("'[", "'［"); // (placeholder-like text escaped)
+    expect(out).toEqual({ text: head + BS + "[ID_NUMBER_2]", tags: ["[ID_NUMBER_2]"] });
+    expect(JSON.stringify(v)).toBe(
+      JSON.stringify({
+        entries: [
+          { tag: "[PERSON_1]", label: "PERSON", value: "José" },
+          { tag: "[ID_NUMBER_1]", label: "ID_NUMBER", value: "c2" + BS },
+          { tag: "[ORG_1]", label: "ORG", value: "a0Jos" + BS },
+          { tag: "[ID_NUMBER_2]", label: "ID_NUMBER", value: escaped.slice(1) },
+        ],
+        replays: [],
+        counters: { PERSON: 1, ID_NUMBER: 2, ORG: 1 },
+      }),
+    );
   });
 
   timingIt("reads text in its other ways without pairing quotation marks, and numbers digit for digit", () => {
@@ -595,20 +640,14 @@ describe("modelValues: what a model's span took from around the value (1.7.1 rev
 
   timingIt("takes time that grows with the length of a span (doubling test)", () => {
     // (one span with n brackets before a value and n sentence marks and opening brackets after it: each is cut once)
-    const best = (n: number) => {
+    // (the doubling helper since 1.7.3: warm-up at 4n, batches of at least 20 ms, the median of three samples, a second
+    // measurement before a rejection; best of three single calls of 2 to 7 ms gave 1.73/6.66/4.95 ms under load)
+    const make = (n: number) => {
       const text = "(".repeat(n) + "Kim Minsu" + ".,".repeat(n) + " (".repeat(n);
       const spans = [{ start: 0, end: text.length, label: "PERSON" }];
-      let min = Infinity;
-      for (let k = 0; k < 3; k++) {
-        const t0 = performance.now();
-        const got = modelValues(text, spans);
-        min = Math.min(min, performance.now() - t0);
-        expect(got.map((s) => text.slice(s.start, s.end))).toEqual(["Kim Minsu"]);
-      }
-      return min;
+      expect(modelValues(text, spans).map((s) => text.slice(s.start, s.end))).toEqual(["Kim Minsu"]);
+      return () => void modelValues(text, spans);
     };
-    best(4000);
-    const [a, b, d] = [best(8000), best(16000), best(32000)];
-    expect([b / a, d / b].every((r) => r <= 3), `ms ${a.toFixed(2)}/${b.toFixed(2)}/${d.toFixed(2)}`).toBe(true);
+    assertDoubling("modelValues, the length of a span", 8000, make);
   });
 });
