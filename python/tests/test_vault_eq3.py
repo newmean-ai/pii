@@ -3,7 +3,7 @@ cases as js/test/eq3-cases.ts, checked by their digest), check (b) on every case
 byte, every placeholder held and restored to the value planted at its place), and check (a) on the fixed public
 subset: what the plain vault API and the LangChain middleware return and send, the vault afterwards and what it
 restores are those of BASE172, recorded in vault_eq3_base172.json. Check (a) on every case runs in the full run against
-a BASE172 tree (training/scripts/sdk_checks/eq3_record.py)."""
+a BASE172 tree (the private release gate)."""
 from __future__ import annotations
 
 import hashlib

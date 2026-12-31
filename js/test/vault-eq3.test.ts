@@ -3,7 +3,7 @@
 // byte for byte, every placeholder held and restored to the value planted at its place), and check (a) on the fixed
 // public subset: what the plain vault API and the AI SDK middleware return and send, the vault afterwards and what it
 // restores are those of BASE172, recorded in python/tests/vault_eq3_base172.json. Check (a) on every case runs in the
-// full run against a BASE172 tree (training/scripts/sdk_checks/eq3_record.mjs).
+// full run of the private release gate against a BASE172 tree.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";

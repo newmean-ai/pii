@@ -1,5 +1,5 @@
 // Timing of the doubling tests (REVIEW-GUIDE rule 4), shared by the test functions with "growth" in their name, which
-// tool/test-all.sh runs alone, after the suites.
+// the private release gate runs alone, after the suites.
 
 /// True when PII_SKIP_TIMING=1: a test with an assertion on measured time then prints a note and returns at once.
 /// Timing tests run alone, never inside a functional step (the 1.7.2 release standard, CI3): the functional step of

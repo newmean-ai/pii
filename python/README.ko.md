@@ -3,11 +3,13 @@
 # newmean-pii
 
 텍스트를 저장·로그 기록·LLM 전송하기 전에 **내 컴퓨터 안에서** 개인정보를 찾아 가립니다. 작은 다국어 토큰 분류
-모델(54개 언어)이 C 확장 모듈에서 돌고, 첫 다운로드 뒤에는 네트워크를 쓰지 않으며 의존 패키지도 없습니다. npm 패키지
+모델(54개 언어)이 C 확장 모듈에서 돌고, 첫 다운로드 뒤에는 네트워크를 쓰지 않으며 의존 패키지도 없고, 띄울 Docker나
+서비스도 없이 `pip install`로 설치합니다. npm 패키지
 [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii)의 Python 판으로, 같은 모델에서 같은 구간을 냅니다.
 어댑터([통합](#통합)): LangChain 미들웨어는 OpenAI, Anthropic 등 LLM에 프롬프트가 가기 전에 메시지를 가리고, LiteLLM
 가드레일은 프록시에서 가리고, Presidio는 모델의 탐지 결과를 인식기로 받고, Langfuse는 트레이스를 저장하기 전에 mask 함수에
-넘기는 것을 가립니다. vault를 쓰면 LangChain 미들웨어가 이번 호출의 자리표시자를, 모델이 쓴 그대로일 때, 답변에서 원래
+넘기는 것을 가립니다. vault를 쓰면 가리기를 되돌릴 수 있습니다: `vault.restore()`가 `[PERSON_1]` 같은 번호 붙은
+자리표시자를 원래 값으로 바꾸고, LangChain 미들웨어는 이번 호출의 자리표시자를, 모델이 쓴 그대로일 때, 답변에서 원래
 값으로 되돌립니다.
 
 ```bash
@@ -38,14 +40,17 @@ Python 3.9 이상. Linux(x86-64, arm64), macOS(arm64, x86-64), Windows(x86-64) �
 `~/.cache/newmean-pii`로 내려받고, 이 패키지에 고정된 SHA-256 값과 대조합니다. 이후 불러올 때마다 다시 대조합니다.
 
 모든 개인정보를 찾는 모델은 없습니다. 언어·데이터셋별 놓침률과 과잉 마스킹률은 기술 보고서에 있습니다. 결과는 보장이
-아니라 강력한 1차 처리로 다뤄 주세요. newmean-pii-dataset(공개 테스트, 54개 언어)에서 개인정보 글자 중 놓치는 비율은
+아니라 강력한 1차 처리로 다뤄 주세요. newmean-pii-dataset(공개 테스트, 54개 언어)에서 모델 v1.1(1.2.0 출시 때 측정)이 개인정보 글자 중 놓치는 비율은
 1.6%(large)~2.9%(nano)이며, 전체 비교는 [저장소 README](https://github.com/newmean-ai/pii#results)에 있습니다.
 
 ## 레이블
 
 `PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH`, `SECRET`, 그리고
 간접 식별자용 2단계 레이블 두 개: `PERSON_L2`(호칭이 붙은 성, 별명, 이니셜)와 `URL_L2`(공개 프로필·페이지 URL).
-2단계를 가리지 않으려면 `labels=LEVEL1_LABELS`를 넘기세요.
+2단계를 가리지 않으려면 `labels=LEVEL1_LABELS`를 넘기세요. 1단계만 가리는 설정은 모델의 2단계 판단에 기대고 `labels`는
+`PERSON_L2`를 `PERSON`에 합치지 않아서, 모델이 전체 이름의 성을 `PERSON_L2`로 읽으면(medium과 large가 "Avery Moss"에서
+그렇습니다) `LEVEL1_LABELS`에서는 이름 전체가 보이니, 아는 이름은 block 목록에 전체 이름으로 넣으세요
+(`block=[("Avery Moss", "PERSON")]`, [목록](#목록) 참고).
 
 사람은 가리고 회사·가게 이름은 남기려면 `ORG`를 빼세요. 아는 가게인데 모델이 사람으로 읽는 이름(주인 이름을 딴 가게)은 허용
 목록에 넣습니다([목록](#목록)):
@@ -103,8 +108,11 @@ fetch_model(size, variant=None, cache_dir=None)  # 미리 내려받고 검증; �
   통째로 가려지거나 통째로 남습니다. `source`는 `"model"`, `"regex"`, `"model+regex"`, `"table"`, `"block"` 중 하나입니다.
 - **이모지**: 기본으로 이모지는 모델이 읽는 텍스트에서 빠지므로 모델이 이모지를 개인정보로 읽지 않습니다. 오프셋은 그대로 입력 기준이고, 구간 안의
   이모지는 구간을 둘로 나눕니다. `keep_emoji=True`면 모델이 텍스트를 그대로 읽습니다(1.0 동작).
-- **낱말 단위**: 기본으로(1.3.0부터) 낱말 중간에서 시작하거나 끝나는 구간을 낱말 전체로 넓힙니다("R23" → `[ID_NUMBER]23`이 아니라 `[ID_NUMBER]`). 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strict_short_names=True`를 씁니다. `whole_words=False`면 1.2와 같은 구간을 받습니다.
+- **낱말 단위**: 기본으로(1.3.0부터) 낱말 중간에서 시작하거나 끝나는 구간을 낱말 전체로 넓힙니다("R23" → `[ID_NUMBER]23`이 아니라 `[ID_NUMBER]`). 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 1.7.4부터 PERSON, PERSON_L2, EMAIL, PHONE은 소유격 "'s"(아포스트로피 ' 또는 ’ 뒤에 낱말을 끝내는 s나 S 하나) 앞에서 넓히기를 멈춥니다("Kim's car" → "[PERSON]'s car"). 다른 라벨과 혼자서는 다시 찾기에 너무 짧은 값은 그대로 넓힙니다("McDonald's", "St Mary's", "Al's"). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strict_short_names=True`를 씁니다. `whole_words=False`면 1.2와 같은 구간을 받습니다.
+
+- **구간 가장자리**(1.7.4부터): `redact`와 `redact_table`은 vault가 값을 배울 때처럼 구간 가장자리에서 값이 아닌 것을 빼고 가립니다. 공백, 문장 부호(ORG 끝의 "."는 빼지 않음: "Tiffany & Co."), 짝이 구간 안에 없는 괄호나 따옴표, 값 전체를 감싼 한 쌍, 바이트 문자열의 "b'"입니다. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". 돌려주는 구간과 `replace`가 받는 구간도 이렇게 다듬은 구간입니다. SECRET은 표시된 그대로 가리고(비밀번호는 "!"로 끝날 수 있음), DATE_OF_BIRTH는 타임스탬프의 시각까지 가리며, 한두 글자 값은 문장 부호를 함께 가리고("I met Al." → "I met [PERSON]"), 가장자리가 글자와 그 악센트, CR과 LF를 떼어 놓지 않습니다. 모델이 표시한 구간(낱말 넓힘 뒤)을 그대로 주고받는 것은 `detect`, `detect_table`, vault 없는 `apply_redaction`입니다. LangChain `pii_detector`와 Presidio 인식기도 다듬은 위치를 줍니다(LangChain의 전략과 Presidio의 익명화기가 그 위치로 가림). `mask_documents`, LiteLLM 가드레일, Langfuse 마스크, `python -m newmean_pii`도 같습니다. `allow`는 "'s" 앞에서 멈춘 구간과 비교합니다. `allow`에 "Kim"이 있으면 "Kim's"는 그대로 둡니다. 모델이 "'s"까지 표시할 때도 있습니다(시험한 문장에서 nano는 가끔, small은 드물게, medium과 large는 한 번도 없음). 그러면 이름과 함께 가려지고 `allow`의 "Kim"으로는 남지 않지만, "Kim's"라는 항목은 남길 수 있습니다.
 - **짧은 값**: `strict_short_names=True`면 모델이 8토큰 이하로 읽는 글(설문 응답, 표 칸)은 근거가 더 있어야 사람 이름으로 봅니다. 「경기」, 「남성」, 「네이버」는 그대로 두고 「김민지」, "Maria Lopez"는 여전히 찾습니다. large에서 개인정보 없는 짧은 설문 항목을 가린 비율은 7.9%에서 4.3%로 줄고, 단독 이름을 찾은 비율은 98.9%에서 96.5%로 줄어듭니다. 긴 글은 그대로입니다.
+  이 수치는 1.3.0 출시 때 잰 값입니다.
 - **버전**: `redactor.version`은 모델 버전(1.1.0)입니다. 감사 기록에 남길 패키지 버전은 `newmean_pii.__version__`이나
   `info()["package_version"]`입니다.
 - **`tag` 모드**는 레이블 계열을 씁니다. `PERSON_L2`는 `[PERSON]`, `URL_L2`는 `[URL]`이 됩니다. `mask`는 코드 포인트마다
@@ -118,8 +126,8 @@ fetch_model(size, variant=None, cache_dir=None)  # 미리 내려받고 검증; �
       results = list(pool.map(redactor.redact, texts))
   ```
 
-- **속도**: Apple M5 Pro 한 스레드에서 짧은 텍스트 하나에 nano 약 6.5 ms, medium 약 10 ms, 1,000토큰 텍스트는 0.22초(nano)
-  ~0.35초(medium)(arm64, 1.5.0부터). 긴 텍스트는 256토큰 창으로 겹쳐 나눠 처리합니다.
+- **속도**: Apple M5 Pro 한 스레드에서 medium으로 짧은 텍스트 하나에 약 10 ms, 1,062토큰 텍스트는
+  0.35초(arm64, 1.5.0부터). 긴 텍스트는 256토큰 창으로 겹쳐 나눠 처리합니다.
   x86-64는 Intel Core i7-8700B 한 스레드(AVX2와 FMA, AVX-512 없음; GitHub Actions `macos-15-intel` 러너, 2026-12-09,
   1.7.3 휠)에서 2,978자(1,264토큰) 글 하나에 nano는 `sse` 1.23초, `avx2` 0.61초, `avx2+fma` 0.38초, medium은 1.70, 0.87,
   0.57초입니다(거기서 기본은 `avx2`이고, `sse`와 `avx2+fma`는 `NEWMEAN_PII_KERNEL`로 정함).
@@ -158,9 +166,7 @@ redactor.redact(unicodedata.normalize("NFC", "제주, 박지훈")).text  # '제�
 ```
 
 - `block`: 낱말 경계에서 시작하고 끝나는 항목은 모두 그 항목의 레이블로 가립니다(출처 `"block"`). 모델이 찾지 못한 곳도,
-  `labels`로 끈 레이블도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은
-  "Kimberly" 안에서 맞지 않고, "Kim's"나 "Kim-Lee"에서도 맞지 않습니다(`whole_words`처럼 아포스트로피와 하이픈이 낱말을
-  잇습니다). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 레이블을 쓰고 allow로 빠지지 않습니다.
+  `labels`로 끈 레이블도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은 "Kimberly"나 "Kim-Lee" 안에서 맞지 않습니다(`whole_words`처럼 아포스트로피와 하이픈이 낱말을 잇습니다). 다만 PERSON, PERSON_L2, EMAIL, PHONE 항목은 소유격 앞에서도 맞아 "Kim's", "Kim’s", "Kim'S", "Kim’S"는 "[PERSON]'s"가 됩니다(1.7.4부터). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 레이블을 쓰고 allow로 빠지지 않습니다.
 - `allow`: 구간 글 전체가 항목과 같으면 가리지 않습니다. 레이블이 있으면 그 레이블 계열의 구간만 허용합니다(PERSON은
   PERSON_L2, URL은 URL_L2 포함). 구간 전체를 비교하므로 모델이 구간을 어디서 끝내느냐에 달려 있습니다. 「제주도」 구간은
   "제주"로 허용되지 않으니, 두 형태가 다 나오면 둘 다 넣으세요.
@@ -180,6 +186,41 @@ redactor.redact(unicodedata.normalize("NFC", "제주, 박지훈")).text  # '제�
   `unknown_label`, `too_many`, `label_conflict`, `in_both`, `bad_lists_id`). 오류에는 항목 글이 들어가지 않습니다.
 - `info()["lists"]`에는 감사 기록용으로 중복을 합친 뒤의 항목 수와 `lists_id`가 들어 있습니다. 항목 글에서 만든 값은
   없습니다. 목록은 redactor와 함께 해제됩니다.
+
+**화자 라벨.** 가린 회의록을 읽는 사람도 누가 무슨 말을 했는지는 따라가야 할 수 있습니다. 회의록에 나오는 참석자 이름의
+모든 형태를 block 목록에 넣고, `replace`가 사람마다 번호 하나를 쓰게 합니다.
+
+```python
+from newmean_pii import create_redactor
+
+text = """Lena Birch: I suggest renewing the print order.
+Jon Finch: Good idea. Who will take it on?
+Lena Birch: I will send the renewal form by Thursday.
+Jon Finch: Thanks, Lena. Call me at 555-0100 if it is late.
+"""
+speakers = {"Lena Birch": 1, "Lena": 1, "Jon Finch": 2, "Jon": 2}  # 글에 나오는 모든 형태, 사람마다 번호 하나
+numbers = {name.lower(): n for name, n in speakers.items()}
+
+
+def label(span, original):
+    n = numbers.get(original.lower())  # block 항목은 ASCII 대소문자를 무시
+    return f"[Speaker {n}]" if n else f"[{span.label.removesuffix('_L2')}]"  # 그 밖은 평소 태그
+
+
+with create_redactor(block=[(name, "PERSON") for name in speakers]) as redactor:
+    print(redactor.redact(text, replace=label).text)
+# [Speaker 1]: I suggest renewing the print order.
+# [Speaker 2]: Good idea. Who will take it on?
+# [Speaker 1]: I will send the renewal form by Thursday.
+# [Speaker 2]: Thanks, [Speaker 1]. Call me at [PHONE] if it is late.
+```
+
+네 크기 모두 출력이 같습니다. 목록이 없으면 nano는 첫 "Lena Birch"와 "Jon Finch"를 그대로 둡니다. 번호는 목록이 맞는 만큼만 맞습니다.
+목록에 없는 형태는 평소 태그가 되거나 그대로 보이고("Lena's" 같은 소유격은 1.7.4부터 따로 넣지 않아도 됩니다. 위의 `block`
+참고), 이름이 같은 두 사람은 번호를 함께 쓰며, 역할이나 드문 일로도 사람을 알아볼 수 있습니다. 보통 낱말이기도 한 형태는
+그 낱말도 가리니("Moss"는 "the moss"도 가립니다) 전체 이름을 넣으세요.
+
+Kyle Oliver(Gnomai Advisory)의 현장 시험에서 가져와 고쳐 썼습니다.
 
 ## 표
 
@@ -207,12 +248,12 @@ redactor.redact_table(tsv, "mask", delimiter="\t", vote=False)
 ```
 
 설문·양식 내보내기에서 표 모드는 이름·성이 나뉜 열의 이름을 많이 놓칩니다. `context="header"`를 쓰면 놓침이 약 4분의 1로
-줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값:
+줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값(SDK 1.2):
 [저장소 README](https://github.com/newmean-ai/pii/blob/main/README.ko.md#표csv-tsv).
 
 ## 통합
 
-LangChain, LiteLLM, Microsoft Presidio, Langfuse용 어댑터입니다. 프롬프트가 외부 LLM에 가기 전이나 기록이
+LangChain, LiteLLM, Presidio, Langfuse용 어댑터입니다. 프롬프트가 외부 LLM에 가기 전이나 기록이
 저장되기 전에 개인정보를 가립니다. 어댑터는 모두 모델을 내 프로세스 안에서 돌리며, 이 라이브러리들은 이 패키지의
 의존성이 아닙니다(`pip install "newmean-pii[langchain]"`, `"newmean-pii[litellm]"`, `"newmean-pii[presidio]"`로
 함께 설치).
@@ -272,7 +313,11 @@ Text in square brackets with a label and a number, such as [PERSON_n], stands fo
 한 vault 안에서 같은 값에는 늘 같은 자리표시가 붙고, vault에 있는 값은 같은 글이든 뒤의 글이든 다시 나오면 모델이 그 자리에서
 놓치더라도 다시 가립니다(출처 `"vault"`. 찾는 법은 아래). `restorer()`는 스트림을, `restore_value`·`hide_value`는 JSON 값의
 문자열을 다루고(키와 숫자는 그대로), `entries()`와 `Vault(entries)`로 요청 사이에 vault를 이어 씁니다. 미들웨어와 함께 쓸 때는
-`to_json()`과 `Vault(state)`를 쓰세요. 되돌린 답변을 모델이 어떻게 썼는지도 함께 담습니다(둘 다 원래 값이 들어 있음). 글을
+`to_json()`과 `Vault(state)`를 쓰세요. 되돌린 답변을 모델이 어떻게 썼는지도 함께 담습니다(둘 다 원래 값이 들어 있음).
+요청 사이와 재시작 뒤에도 이 상태를 서버에 보관해 둘 곳의 한 예로 Databunker Pro가 있습니다. Databunker의 가이드
+[Tokenize PII before it reaches an LLM](https://docs.databunker.org/pro/howtos/tokenize-llm-prompts)와 예제 코드
+[databunkerpro-llm-poc](https://github.com/securitybunker/databunkerpro-llm-poc)(MIT)가 `to_json()`과 `Vault(state)`로
+거기에 저장합니다. 가이드와 코드는 Databunker의 것으로, 이 패키지의 일부가 아니고 newmean.ai가 관리하지 않습니다. 글을
 가리는 도중(`redact` 중이거나 미들웨어가 모델 호출을 준비하는 중)에 vault를 비우면, 그 호출은 비워진 vault에 값을 쓰는 대신
 `RuntimeError`를 냅니다. 비운 뒤에 도착한 답변은 그 호출 때의 값으로 되돌려집니다. 여러 스레드가 vault 하나를 함께 써도 됩니다.
 가리기, `bindings`, `restore`, `restore_value`, `hide_value`는 각각 잠긴 한 단계이고, restorer는 만들어질 때의 값을 끝까지 씁니다.
@@ -550,7 +595,7 @@ guardrails:
 (`[PERSON]`, `[PHONE]`; 다른 방식은 `redact_mode: "mask"` 또는 `"blank"`). 가린 값은 응답에서 되돌리지 않으며, 위의
 놓침 비율이 그대로 적용됩니다. 제공자가 보는 개인정보를 줄일 뿐, 하나도 새지 않는다고 보장하지는 않습니다.
 
-**Microsoft Presidio**: `presidio-analyzer`용 recognizer입니다. 단독으로도, Presidio의 기본 recognizer와 함께도 씁니다.
+**Presidio**: `presidio-analyzer`용 recognizer입니다. 단독으로도, Presidio의 기본 recognizer와 함께도 씁니다.
 
 ```python
 from presidio_analyzer import AnalyzerEngine
@@ -610,7 +655,7 @@ id 키는 64자 이하이고, 대소문자와 `_`, `-`, `.`, 공백을 빼고 �
 못할 때만 그대로 둡니다: 패턴 계층이 읽고(UUID나 16진수 id의 무작위 16진수는 읽지 않습니다. 거기서는 전화·카드 번호를
 우연히 찾기 때문입니다), `block` 목록이 그것과 그 안의 UUID 하나하나를 읽습니다.
 찾으면 모델이 다른 글처럼 읽습니다. 개발용 세트에서(1.7.2용으로 측정) 가려진
-필드 이름은 1,030개 중 75개에 1개꼴에서 지명이기도 한 네 개(`Georgia`, `Paris` 등, nano는 `antall_forsøk`도)로 줄었고,
+필드 이름은 1,030개 중 13개(nano)와 14개(medium)에서 지명이기도 한 네 개(`Georgia`, `Paris` 등, nano는 `antall_forsøk`도)로 줄었고,
 키로 쓴 개인정보 값은 여전히 96.3%를 가리며(모든 키를 읽을 때 96.4%), 위 모양마다 무작위 id 200개는 모두 남습니다.
 `ids=False`면 id를 글로 읽고, `keys=False`면 모든 키를 그대로 둡니다. 이 패키지의 `Redactor`를 쓰면 가장 최근에 읽은
 키 4,096개의 결과를 탐지기 설정별로 기억해, 다음 관측의 같은 키는 다시 읽지 않습니다. 다른 redactor는 키를 매번 읽습니다.

@@ -89,6 +89,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
 
 from ._lists import _MAX_ENTRIES
 from ._redactor import Redactor, apply_redaction, check_redactor_options, create_redactor
+from ._vault import plain_spans
 from ._regex import regex_spans
 
 __all__ = ["pii_mask"]
@@ -383,7 +384,7 @@ def pii_mask(
             if out is not None:
                 known.move_to_end(at)
                 return out
-        out = value if kept(value, False, True) else apply_redaction(value, r._detect_at(value, snapshot), mode)
+        out = value if kept(value, False, True) else apply_redaction(value, plain_spans(value, r._detect_at(value, snapshot)), mode)
         with lock:
             known[at] = out
             if len(known) > _KEYS_KEPT:

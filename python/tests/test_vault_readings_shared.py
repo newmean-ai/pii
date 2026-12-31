@@ -318,6 +318,15 @@ def test_a_reading_with_lone_surrogates():
 # gave wrong in both packages (a range merged over escapes that reached its neighbour, KT17 section 6).
 CASES_FILE = Path(__file__).with_name("readings_cases.jsonl")
 
+# The cases the span-edge fix of issue #5 (1.7.4) changes, by index (from 0), each with the digest of what it gives now
+# (RC.digest of its result alone). Case 379: the found span '"}' + ZWJ + 'Mar' loses '"}' at its start, and since 1.7.4
+# the ZWJ goes with the "}" it joins (rule R3: a cluster at an edge goes whole), so the vault learns "Mar", not ZWJ + "Mar",
+# and the later ZWJ + "Mary-Jane, x\y" is the known "Mary-Jane, x\y" with the ZWJ before it. The same in npm. The other
+# 1,999 cases give what BASE172 gives: RESULTS_WITHOUT_T6 is the digest of BASE172's results without these cases (made
+# on internal 4d342a3, whose results for all 2,000 have the digest head["results_python"]).
+T6_CASES = {379: "480627f1c8a16394cd5e7033f6c62c52a748f98ac0aadd656f78c2e9a47d2603"}
+RESULTS_WITHOUT_T6 = "0d8f678c28d381e59f01d1b3b57631d4d90b9f2af5c5e70f04ad155e2aef5020"
+
 
 def test_generated_cases_as_172(calls, monkeypatch):
     import readings_cases as RC
@@ -330,11 +339,16 @@ def test_generated_cases_as_172(calls, monkeypatch):
     assert RC.digest(cs) == head["cases"]
     assert hashlib.sha256("\n".join(lines).encode("ascii")).hexdigest() == head["lines"]
     got = [RC.run(c) for c in cs]
-    if RC.digest(got) != head["results_python"]:
+    rest = [g for i, g in enumerate(got) if i not in T6_CASES]
+    if RC.digest(rest) != RESULTS_WITHOUT_T6:
         # (which cases differ from find on every reading, as before 1.7.3)
         want = _oracle(monkeypatch, lambda: [RC.run(c) for c in cs])
-        differ = [i for i, (a, b) in enumerate(zip(got, want)) if a != b]
+        differ = [i for i, (a, b) in enumerate(zip(got, want)) if a != b and i not in T6_CASES]
         raise AssertionError("not BASE172's digest; cases that differ from find on every reading: %s" % differ[:20])
+    assert {i: RC.digest(got[i]) for i in T6_CASES} == T6_CASES
+    learned = [e[2] for e in got[379][-1][2]]
+    assert "Mar" in learned and chr(0x200D) + "Mar" not in learned
+    assert chr(0x200D) + "[PERSON_2]" in got[379][-1][0]
     assert calls["left_out"] > 0 and calls["put_back"] > 0
 
 

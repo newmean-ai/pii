@@ -1,6 +1,6 @@
 """The EQ3 differential cases of the 1.7.3 release standard (section 3.2): one generator, written the same way in
 js/test/eq3-cases.ts, with the same seeded random numbers, so that both packages read the same cases (both test suites
-assert the same digest of the cases, eq3_digest.json).
+assert the same digest of the cases, the "digest" of vault_eq3_base172.json).
 
 A case is a vault (values tagged in order before the call), the values a stand-in detector reports during the call
 (`learn`, the first place of each in the text it is given), and an input made of segments. A segment is

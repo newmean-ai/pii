@@ -6,7 +6,7 @@ use std::env;
 use std::path::PathBuf;
 
 const SOURCES: [&str; 8] = ["api.c", "engine.c", "onnx.c", "tokenizer.c", "util.c", "sha256.c", "models.c", "lists.c"];
-const HEADERS: [&str; 4] = ["internal.h", "simd.h", "unicode_tables.h", "word_tables.h"];
+const HEADERS: [&str; 5] = ["internal.h", "simd.h", "unicode_tables.h", "word_tables.h", "edge_tables.h"];
 
 fn main() {
     let here = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));

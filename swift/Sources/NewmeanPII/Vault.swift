@@ -353,6 +353,55 @@ private func isoStamp(_ c: ArraySlice<Unicode.Scalar>) -> Bool {
   return v.count == 12 && (0..<4).allSatisfy(d) && v[4] == 0x2D && d(5) && d(6) && v[7] == 0x2D && d(8) && d(9) && (v[10] == 0x54 || v[10] == 0x74) && d(11)
 }
 
+/// Whether `c` is in one of the sorted `[lo, hi]` ranges of the flattened `r`.
+private func inPairs(_ r: [UInt32], _ c: UInt32) -> Bool {
+  var lo = 0
+  var hi = r.count / 2
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if c > r[2 * mid + 1] {
+      lo = mid + 1
+    } else if c < r[2 * mid] {
+      hi = mid
+    } else {
+      return true
+    }
+  }
+  return false
+}
+/// Grapheme_Cluster_Break Extend, ZWJ or SpacingMark (EdgeTables.swift, Unicode 17.0): joins the character before it.
+private func clusterExtend(_ c: UInt32) -> Bool { inPairs(edgeExtend, c) }
+/// The controls among the characters the cleaner peels: no mark joins them (GB4, GB5).
+private let edgeControl: Set<UInt32> = [0x9, 0xA, 0xB, 0xC, 0xD, 0x85, 0x2028, 0x2029]
+/// Rule R3 of the span-edge note (issue #5): the end of the cluster at `a`
+/// (before `b`) when the cleaner may peel it whole (CR LF, or the rest of it Extend, ZWJ or SpacingMark characters none of
+/// which is a letter), else -1.
+private func leftCluster(_ v: [UInt32], _ a: Int, _ b: Int) -> Int {
+  if v[a] == 0xD && a + 1 < b && v[a + 1] == 0xA { return a + 2 }
+  var e = a + 1
+  if edgeControl.contains(v[a]) { return e }
+  while e < b && clusterExtend(v[e]) {
+    if edgeExtendLetters.contains(v[e]) { return -1 }
+    e += 1
+  }
+  return e
+}
+/// The start of the cluster that ends at `b` (after `a`) when the cleaner may peel it whole, else -1; and where the walk
+/// back over the cluster's marks stopped (the result does not depend on `a` while that place is after `a`).
+private func rightCluster(_ v: [UInt32], _ a: Int, _ b: Int) -> (Int, Int) {
+  var s = b - 1
+  if v[s] == 0xA && s > a && v[s - 1] == 0xD { return (s - 1, s - 1) }
+  var letter = false
+  while s > a && clusterExtend(v[s]) {
+    letter = letter || edgeExtendLetters.contains(v[s])
+    s -= 1
+  }
+  if letter || clusterExtend(v[s]) { return (-1, s) }
+  if edgeControl.contains(v[s]) && s + 1 < b { return (-1, s) }  // a control takes no mark: the cluster at the edge is the marks alone
+  if s > a && inPairs(edgePrepend, v[s - 1]) { return (-1, s) }
+  return (s, s)
+}
+
 /// The scalars `[start, end)` of `t` (a text's scalars), a span a detector found with `label`, without what its edges
 /// hold that is not part of the value: a model can mark "Kim Minsu." at the end of a sentence, an address with the " ("
 /// after it, a name with the quotation marks around it or a bytes literal's "b'", and the vault would learn that as the
@@ -363,9 +412,13 @@ private func isoStamp(_ c: ArraySlice<Unicode.Scalar>) -> Bool {
 /// all the rest; and the "b'" of a Python bytes literal at the start. A date of birth that goes on into the time of its
 /// ISO timestamp ("1990-01-02T00") is cut at the date, the edge where the vault finds a known date in a timestamp. A
 /// bracket whose partner is inside stays ("(02) 1234-5678"). nil when nothing but white space and punctuation is left;
-/// the span without its white space when what is left is too short to be found again (`longEnough`). One pass over the
-/// span (the bracket partners in an array): time in proportion to its length. The same in every package.
-private func valueEdges(_ t: [Unicode.Scalar], _ start: Int, _ end: Int, _ label: PIILabel) -> (Int, Int)? {
+/// the span without its white space when what is left is too short to be found again (`longEnough`). Every edge is a
+/// grapheme cluster boundary (R3): a cluster at an edge goes whole or stays whole ("!" with a combining accent before
+/// "Alice" goes with its accent; CR LF goes as one). `plain` (the plain masking paths, rule R1 of the span-edge note): a
+/// SECRET span is not cleaned at all (x2) and the timestamp cut is not made (x1). One pass over the span (the bracket
+/// partners in an array): time in proportion to its length. The same in every package.
+private func valueEdges(_ t: [Unicode.Scalar], _ start: Int, _ end: Int, _ label: PIILabel, plain: Bool = false) -> (Int, Int)? {
+  if plain && label == .secret { return (start, end) }
   let values = t[start..<end].map(\.value)  // (at i - start)
   // the partner of each bracket in the span (one pass: a stack for each kind of bracket), and how many of each straight
   // quotation mark the span holds, kept as its edges go
@@ -386,62 +439,90 @@ private func valueEdges(_ t: [Unicode.Scalar], _ start: Int, _ end: Int, _ label
   }
   var a = 0
   var b = values.count
-  while a < b && edgeSpace.contains(values[b - 1]) { b -= 1 }
-  while a < b && edgeSpace.contains(values[a]) { a += 1 }
+  // (rightCluster kept for one b while its walk stopped after a: a long run of marks at the right edge is walked once,
+  // however many characters the left edge loses, so the time stays in proportion to the span's length)
+  var memo = (b: -1, result: -1, stop: -1)
+  func right() -> Int {
+    if memo.b != b || memo.stop <= a {
+      let (r, stop) = rightCluster(values, a, b)
+      memo = (b, r, stop)
+    }
+    return memo.result
+  }
+  // (the first character of the cluster at each edge, when that cluster may go whole; -1 when it stays)
+  while a < b {
+    let s = right()
+    if s < 0 || !edgeSpace.contains(values[s]) { break }
+    b = s
+  }
+  while a < b {
+    let e = leftCluster(values, a, b)
+    if e < 0 || !edgeSpace.contains(values[a]) { break }
+    a = e
+  }
   let (ws, we) = (a, b)
   while a < b && label != .secret {
-    let last = values[b - 1]
-    if edgeSpace.contains(last) || (edgeStop.contains(last) && !(last == 0x2E && label == .org))
-      || closerOf[last] != nil  // a bracket that opens at the end
-      || (openerOf[last] != nil && partner[b - 1] < a)  // one that closes what the span does not open
-      || (edgeQuote.contains(last) && quotes[last] == 1)
+    let s = right()
+    let last: UInt32 = s >= 0 ? values[s] : 0xFFFF_FFFF
+    if s >= 0
+      && (edgeSpace.contains(last) || (edgeStop.contains(last) && !(last == 0x2E && label == .org))
+        || closerOf[last] != nil  // a bracket that opens at the end
+        || (openerOf[last] != nil && partner[s] < a)  // one that closes what the span does not open
+        || (edgeQuote.contains(last) && quotes[last] == 1))
     {
       quotes[last] = nil
-      b -= 1
+      b = s
       continue
     }
-    let first = values[a]
-    if edgeSpace.contains(first) || (edgeStop.contains(first) && first != 0x2E)
-      || openerOf[first] != nil  // a bracket that closes at the start
-      || (closerOf[first] != nil && !(0..<b).contains(partner[a]))  // one that opens what the span does not close
-      || (edgeQuote.contains(first) && quotes[first] == 1)
+    let e = leftCluster(values, a, b)
+    let first: UInt32 = e >= 0 ? values[a] : 0xFFFF_FFFF
+    if e >= 0
+      && (edgeSpace.contains(first) || (edgeStop.contains(first) && first != 0x2E)
+        || openerOf[first] != nil  // a bracket that closes at the start
+        || (closerOf[first] != nil && !(0..<b).contains(partner[a]))  // one that opens what the span does not close
+        || (edgeQuote.contains(first) && quotes[first] == 1))
     {
       quotes[first] = nil
-      a += 1
+      a = e
       continue
     }
     // a pair around all the rest
-    if b - a >= 2
-      && ((closerOf[first] != nil && partner[a] == b - 1) || (edgeQuote.contains(first) && last == first && quotes[first] == 2))
+    if s >= 0 && e >= 0 && e <= s
+      && ((closerOf[first] != nil && partner[a] == s) || (edgeQuote.contains(first) && last == first && quotes[first] == 2))
     {
       quotes[first] = nil
-      a += 1
-      b -= 1
+      a = e
+      b = s
       continue
     }
-    // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'")
+    // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'"); the "b" is a cluster of its own and
+    // the quotation mark's cluster goes whole
     if first == 0x62 && b - a >= 2 && edgeQuote.contains(values[a + 1]) && !(start + a > 0 && isWord(t[start + a - 1])) {
-      if let k = quotes[values[a + 1]] { quotes[values[a + 1]] = k - 1 }
-      a += 2
-      continue
+      let qe = leftCluster(values, a + 1, b)
+      if qe >= 0 {
+        if let k = quotes[values[a + 1]] { quotes[values[a + 1]] = k - 1 }
+        a = qe
+        continue
+      }
     }
     break
   }
-  if label == .dateOfBirth && b - a > 11 && isoStamp(t[(start + a)..<(start + a + 12)]) { b = a + 10 }
+  if !plain && label == .dateOfBirth && b - a > 11 && isoStamp(t[(start + a)..<(start + a + 12)]) { b = a + 10 }
   if a >= b { return nil }
   if (a, b) == (ws, we) || longEnough(Array(t[(start + a)..<(start + b)])) { return (start + a, start + b) }
   return (start + ws, start + we)
 }
 
 /// `spans` of `text` with `valueEdges`, for the vault to learn; a span with nothing left is left out. A block-list span
-/// (its entry is exact) and a known value's span stay as they are.
-private func valueSpans(_ text: String, _ spans: [PIISpan]) -> [PIISpan] {
+/// (its entry is exact) and a known value's span stay as they are. `plain`: the cleaning of the plain masking paths
+/// (`plainSpans`).
+func valueSpans(_ text: String, _ spans: [PIISpan], plain: Bool = false) -> [PIISpan] {
   guard !spans.isEmpty else { return spans }
   let t = Array(text.unicodeScalars)
   return spans.compactMap { s in
     let (start, end) = (s.scalarRange.lowerBound, s.scalarRange.upperBound)
     if s.source == .block || s.source == .vault || !(0 <= start && start < end && end <= t.count) { return s }
-    guard let edges = valueEdges(t, start, end, s.label) else { return nil }
+    guard let edges = valueEdges(t, start, end, s.label, plain: plain) else { return nil }
     let (a, b) = edges
     if a == start && b == end { return s }
     let units = { (x: ArraySlice<Unicode.Scalar>) in x.reduce(0) { $0 + UTF16.width($1) } }
@@ -452,6 +533,11 @@ private func valueSpans(_ text: String, _ spans: [PIISpan]) -> [PIISpan] {
     return PIISpan(range: lo..<hi, utf16Range: u, scalarRange: a..<b, label: s.label, source: s.source)
   }
 }
+
+/// The spans the plain masking paths mask (rule R1 of the span-edge note): `valueSpans` without the timestamp cut (x1)
+/// and with a SECRET span as it was marked (x2); a block-list span stays as marked, a span with nothing left is dropped
+/// and a value too short to be found again keeps its punctuation (the short fallback).
+func plainSpans(_ text: String, _ spans: [PIISpan]) -> [PIISpan] { valueSpans(text, spans, plain: true) }
 
 /// Whether `c` changes in the vault's reading of a text (full-width ASCII, U+3000, a conjoining Hangul vowel or final).
 private func readDifferently(_ c: Unicode.Scalar) -> Bool {

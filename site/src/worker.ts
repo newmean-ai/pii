@@ -98,7 +98,12 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/") {
       const page = await env.ASSETS.fetch(new Request(`${url.origin}/demo/`, request));
-      return new HTMLRewriter().on("meta[charset]", { element: (el) => void el.after('<base href="/demo/">', { html: true }) }).transform(page);
+      const html = new HTMLRewriter().on("meta[charset]", { element: (el) => void el.after('<base href="/demo/">', { html: true }) }).transform(page);
+      // the static assets' header rule (a deployment file, README) does not reach a response the Worker builds, so the
+      // charset is set here
+      const out = new Response(html.body, html);
+      if (page.ok) out.headers.set("content-type", "text/html; charset=utf-8");
+      return out;
     }
     if (OLD_DEMO.has(url.pathname)) return Response.redirect(`${url.origin}/${url.search}`, 301);
     if (url.pathname === "/mobile-bench") return Response.redirect(`${url.origin}/mobile-bench/${url.search}`, 301);

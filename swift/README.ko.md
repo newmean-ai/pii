@@ -12,11 +12,11 @@ Swift Package Manager: Xcode에서 File › Add Package Dependencies… › `htt
 `NewmeanPII`. 또는 `Package.swift`에:
 
 ```swift
-.package(url: "https://github.com/newmean-ai/pii", from: "1.7.3"),
+.package(url: "https://github.com/newmean-ai/pii", from: "1.7.4"),
 // target: .product(name: "NewmeanPII", package: "pii")
 ```
 
-iOS 15 이상, macOS 12 이상. 의존성이 없고, 앱 코드 크기는 수백 KB 늘어납니다.
+iOS 15 이상, macOS 12 이상. 의존성이 없고, 앱 코드 크기는 약 395 KB 늘어납니다(macOS의 arm64 릴리스 빌드에서 기호를 뺀 크기, 1.7.3 출시 기준).
 
 ## 빠른 시작
 
@@ -102,18 +102,20 @@ PIIRegex.spans(in: text)                         // 패턴 층만 따로
 자를 때는 `redact`처럼 `text.unicodeScalars[span.range]`나 `utf16Range`를 쓰세요. `.mask`는 npm 패키지처럼 유니코드 스칼라마다
 가림 문자 하나를 씁니다. 기본으로 이모지는 모델이 읽는 텍스트에서 빠지므로 모델이 이모지를 개인정보로 읽지 않습니다(오프셋은 입력 기준 그대로, 구간 안의
 이모지는 구간을 나눔). `keepEmoji: true`면 모델이 텍스트를 그대로 읽습니다(1.0 동작).
-기본으로(`wholeWords`, 1.3.0부터) 낱말 중간에서 시작하거나 끝나는 구간을 낱말 전체로 넓힙니다("R23" → `[ID_NUMBER]23`이 아니라 `[ID_NUMBER]`). 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strictShortNames`를 씁니다. `wholeWords: false`면 1.2와 같은 구간을 받습니다. `strictShortNames: true`면 모델이 8토큰 이하로 읽는 글(설문 응답, 표 칸)은 근거가 더 있어야 사람 이름으로 봅니다. 「경기」, 「남성」, 「네이버」는 그대로 두고 「김민지」, "Maria Lopez"는 여전히 찾습니다. large에서 개인정보 없는 짧은 설문 항목을 가린 비율은 7.9%에서 4.3%로 줄고, 단독 이름을 찾은 비율은 98.9%에서 96.5%로 줄어듭니다. 긴 글은 그대로입니다. `redactor.version`은 모델 버전(1.1.0)이고, `redactor.info`에는 패키지 버전
+기본으로(`wholeWords`, 1.3.0부터) 낱말 중간에서 시작하거나 끝나는 구간을 낱말 전체로 넓힙니다("R23" → `[ID_NUMBER]23`이 아니라 `[ID_NUMBER]`). 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 1.7.4부터 PERSON, PERSON_L2, EMAIL, PHONE은 소유격 "'s"(아포스트로피 ' 또는 ’ 뒤에 낱말을 끝내는 s나 S 하나) 앞에서 넓히기를 멈춥니다("Kim's car" → "[PERSON]'s car"). 다른 라벨과 혼자서는 다시 찾기에 너무 짧은 값은 그대로 넓힙니다("McDonald's", "St Mary's", "Al's"). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strictShortNames`를 씁니다. `wholeWords: false`면 1.2와 같은 구간을 받습니다. `strictShortNames: true`면 모델이 8토큰 이하로 읽는 글(설문 응답, 표 칸)은 근거가 더 있어야 사람 이름으로 봅니다. 「경기」, 「남성」, 「네이버」는 그대로 두고 「김민지」, "Maria Lopez"는 여전히 찾습니다. large에서 개인정보 없는 짧은 설문 항목을 가린 비율은 7.9%에서 4.3%로 줄고, 단독 이름을 찾은 비율은 98.9%에서 96.5%로 줄어듭니다. 긴 글은 그대로입니다. `redactor.version`은 모델 버전(1.1.0)이고, `redactor.info`에는 패키지 버전
 (`PIIRedactor.packageVersion`), 크기, 종류, 검사한 두 모델 파일(`PIIModelFile`: 경로, 크기, SHA-256), 목록(`PIIListsInfo`,
-아래 '목록' 참고)이 더해집니다.
+아래 '목록' 참고)이 더해집니다. 위의 `strictShortNames` 수치는 1.3.0 출시 때 잰 값입니다.
+
+**구간 가장자리**(1.7.4부터): `redact`와 `redactTable`은 vault가 값을 배울 때처럼 구간 가장자리에서 값이 아닌 것을 빼고 가립니다. 공백, 문장 부호(ORG 끝의 "."는 빼지 않음: "Tiffany & Co."), 짝이 구간 안에 없는 괄호나 따옴표, 값 전체를 감싼 한 쌍, 바이트 문자열의 "b'"입니다. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". 돌려주는 구간과 `.custom` 바꾸기가 받는 구간도 이렇게 다듬은 구간입니다. SECRET은 표시된 그대로 가리고(비밀번호는 "!"로 끝날 수 있음), DATE_OF_BIRTH는 타임스탬프의 시각까지 가리며, 한두 글자 값은 문장 부호를 함께 가리고("I met Al." → "I met [PERSON]"), 가장자리가 글자와 그 악센트, CR과 LF를 떼어 놓지 않습니다. 모델이 표시한 구간(낱말 넓힘 뒤)을 그대로 주고받는 것은 `detect`, `detectTable`, `PIIRedactor.applyRedaction(to:spans:mode:)`입니다. `allow`는 "'s" 앞에서 멈춘 구간과 비교합니다. `allow`에 "Kim"이 있으면 "Kim's"는 그대로 둡니다. 모델이 "'s"까지 표시할 때도 있습니다(시험한 문장에서 nano는 가끔, small은 드물게, medium과 large는 한 번도 없음). 그러면 이름과 함께 가려지고 `allow`의 "Kim"으로는 남지 않지만, "Kim's"라는 항목은 남길 수 있습니다.
 
 **스레드.** `PIIRedactor`는 `Sendable`이고 잠글 필요가 없습니다. 여러 작업이 한 인스턴스의 `detect`를 동시에 불러도 됩니다.
 async 메서드는 모델을 분리된 작업(detached task)에서 실행하고 호출한 액터에서 돌리지 않으므로, 메인 액터에서 불러도 UI가
 멈추지 않습니다. async가 아닌 코드(그리고 Swift가 `main.swift`의 최상위 코드)에서 쓰는 동기 `detect`·`redact` 오버로드는
-호출한 스레드를 막습니다. 한 코어 기준 속도는 Apple M5 Pro에서 짧은 텍스트 약 10 ms(nano)~15 ms(medium), 130토큰 문단
-40~60 ms입니다(C 코어 수치, 휴대폰은 더 느림).
+호출한 스레드를 막습니다. 한 코어 기준 속도는 Apple M5 Pro에서 medium으로 짧은 텍스트 하나에 약 10 ms입니다
+(C 코어, 1.5.0 출시 때 측정, 휴대폰은 더 느림).
 
-**Debug 빌드는 느립니다.** Xcode는 Debug 구성에서 패키지의 C 코드를 최적화 없이 컴파일하므로 모델이 약 18배 느려집니다(Apple
-M5 Pro, medium, 짧은 텍스트 약 19 ms → 350 ms). 속도는 Release 빌드에서 재세요. Release는 코어를 `-Os`로 컴파일하며
+**Debug 빌드는 느립니다.** Xcode는 Debug 구성에서 패키지의 C 코드를 최적화 없이 컴파일하므로 모델이 여러 배
+느려집니다. 속도는 Release 빌드에서 재세요. Release는 코어를 `-Os`로 컴파일하며
 `-O3`과 속도가 같습니다.
 
 ## 값 되돌리기 (vault)
@@ -175,9 +177,7 @@ let (text, _) = try await redactor.redact("제주, 박지훈".precomposedStringW
 ```
 
 - `block`: 낱말 경계에서 시작하고 끝나는 항목은 모두 그 항목의 라벨로 가립니다(출처 `.block`). 모델이 찾지 못한 곳도,
-  `labels`로 끈 라벨도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은
-  "Kimberly" 안에서 맞지 않고, "Kim's"나 "Kim-Lee"에서도 맞지 않습니다(`wholeWords`처럼 아포스트로피와 하이픈이 낱말을
-  잇습니다). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 라벨을 쓰고 allow로 빠지지 않습니다.
+  `labels`로 끈 라벨도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은 "Kimberly"나 "Kim-Lee" 안에서 맞지 않습니다(`wholeWords`처럼 아포스트로피와 하이픈이 낱말을 잇습니다). 다만 PERSON, PERSON_L2, EMAIL, PHONE 항목은 소유격 앞에서도 맞아 "Kim's", "Kim’s", "Kim'S", "Kim’S"는 "[PERSON]'s"가 됩니다(1.7.4부터). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 라벨을 쓰고 allow로 빠지지 않습니다.
 - `allow`: 구간 글 전체가 항목과 같으면 가리지 않습니다. `label`이 있으면 그 라벨 계열의 구간만 허용합니다(`.person`은
   `.personL2`, `.url`은 `.urlL2` 포함). 구간 전체를 비교하므로 모델이 구간을 어디서 끝내느냐에 달려 있습니다. 「제주도」
   구간은 "제주"로 허용되지 않으니, 두 형태가 다 나오면 둘 다 넣으세요.
@@ -224,7 +224,7 @@ let (tsvMasked, _) = try await redactor.redactTable(tsv, delimiter: .tab, vote: 
 ```
 
 설문·양식 내보내기에서 표 모드는 이름·성이 나뉜 열의 이름을 많이 놓칩니다. `context: .header`를 쓰면 놓침이 약 4분의 1로
-줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값:
+줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값(SDK 1.2):
 [저장소 README](https://github.com/newmean-ai/pii/blob/main/README.ko.md#표csv-tsv).
 
 ## 개발

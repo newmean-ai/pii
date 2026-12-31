@@ -6,6 +6,7 @@
 
 #include "internal.h"
 #include "word_tables.h"
+#include "edge_tables.h"
 
 struct pii_model {
   pii_engine eng;
@@ -285,6 +286,206 @@ size_t pii_snap_graphemes(pii_cspan *s, size_t n, const uint32_t *cp, size_t ncp
   return k;
 }
 
+
+// ---------------------------------------------------------------- span edges (valueEdges of js/src/vault.ts)
+// The core masks nothing, but rule R2 of the span-edge note (issue #5) judges
+// the value the vault would learn from a span, so the cleaner of the vault paths is ported here; the packages keep their own.
+static int in_pairs(const uint32_t (*r)[2], size_t n, uint32_t c) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (c > r[mid][1]) lo = mid + 1;
+    else if (c < r[mid][0]) hi = mid;
+    else return 1;
+  }
+  return 0;
+}
+// Grapheme_Cluster_Break Extend, ZWJ or SpacingMark; the letters among them; Prepend (edge_tables.h, gen_edges.mjs).
+static int edge_extend(uint32_t c) { return in_pairs(PII_EDGE_EXTEND, sizeof PII_EDGE_EXTEND / sizeof *PII_EDGE_EXTEND, c); }
+static int edge_prepend(uint32_t c) { return in_pairs(PII_EDGE_PREPEND, sizeof PII_EDGE_PREPEND / sizeof *PII_EDGE_PREPEND, c); }
+static int edge_letter(uint32_t c) {
+  for (size_t i = 0; i < sizeof PII_EDGE_EXTEND_LETTERS / sizeof *PII_EDGE_EXTEND_LETTERS; i++)
+    if (PII_EDGE_EXTEND_LETTERS[i] == c) return 1;
+  return 0;
+}
+static int edge_space(uint32_t c) {
+  return (c >= 0x9 && c <= 0xd) || c == 0x20 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+         c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+static int edge_control(uint32_t c) { return (c >= 0x9 && c <= 0xd) || c == 0x85 || c == 0x2028 || c == 0x2029; }
+static int edge_stop(uint32_t c) {
+  return c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == 0x2026 || c == 0x3001 || c == 0x3002 ||
+         c == 0xff01 || c == 0xff0c || c == 0xff0e || c == 0xff1a || c == 0xff1b || c == 0xff1f;
+}
+static int edge_quote(uint32_t c) { return c == '"' || c == '\'' || c == '`'; }
+static const uint32_t EDGE_BRACKETS[][2] = {
+    {0x28, 0x29},     {0x5b, 0x5d},     {0x7b, 0x7d},     {0x3c, 0x3e},     {0x201c, 0x201d}, {0x2018, 0x2019},
+    {0xab, 0xbb},     {0x300c, 0x300d}, {0x300e, 0x300f}, {0xff08, 0xff09}, {0xff3b, 0xff3d}, {0xff5b, 0xff5d},
+    {0x3008, 0x3009}, {0x300a, 0x300b}, {0x3010, 0x3011}, {0xff1c, 0xff1e}, {0x3014, 0x3015},
+};
+#define EDGE_KINDS (sizeof EDGE_BRACKETS / sizeof *EDGE_BRACKETS)
+static int opens(uint32_t c) {  // the kind of an opening bracket, or -1
+  for (size_t k = 0; k < EDGE_KINDS; k++)
+    if (EDGE_BRACKETS[k][0] == c) return (int)k;
+  return -1;
+}
+static int closes(uint32_t c) {  // the kind of a closing bracket, or -1
+  for (size_t k = 0; k < EDGE_KINDS; k++)
+    if (EDGE_BRACKETS[k][1] == c) return (int)k;
+  return -1;
+}
+// Scripts written without spaces as the vault reads them (NO_SPACE of js/src/vault.ts; not those of word_tables.h).
+static const uint32_t VAULT_NO_SPACE[][2] = {
+    {0x0e01, 0x0e3a}, {0x0e40, 0x0e4e}, {0x0e81, 0x0ecf}, {0x1000, 0x103f}, {0x1050, 0x108f}, {0x109a, 0x109d},
+    {0x1780, 0x17d3}, {0x17d7, 0x17d7}, {0x17dc, 0x17dd}, {0x19e0, 0x19ff}, {0x1a20, 0x1a5e}, {0x1a60, 0x1a7c},
+    {0x1a7f, 0x1a7f}, {0x1aa7, 0x1aa7}, {0x1b00, 0x1b4c}, {0x2e80, 0x2fdf}, {0x3005, 0x3005}, {0x3007, 0x3007},
+    {0x3021, 0x3029}, {0x3038, 0x303b}, {0x3041, 0x3096}, {0x309d, 0x309f}, {0x30a1, 0x30fa}, {0x30fd, 0x30ff},
+    {0x31f0, 0x31ff}, {0x3400, 0x4dbf}, {0x4e00, 0x9fff}, {0xa980, 0xa9c0}, {0xa9cf, 0xa9cf}, {0xa9e0, 0xa9ef},
+    {0xa9fa, 0xa9fe}, {0xaa60, 0xaa7f}, {0xf900, 0xfaff}, {0xff66, 0xff6f}, {0xff71, 0xff9d}, {0x1b000, 0x1b16f},
+    {0x20000, 0x3347f},
+};
+static int vault_no_space(uint32_t c) { return in_pairs(VAULT_NO_SPACE, sizeof VAULT_NO_SPACE / sizeof *VAULT_NO_SPACE, c); }
+static int syllable(uint32_t c) { return c >= 0xac00 && c <= 0xd7a3; }
+// findable of js/src/vault.ts on n code points: 3 or more, or 2 when one is in a script written without spaces or both are
+// Hangul syllables.
+static int findable(const uint32_t *c, size_t n) {
+  return n >= 3 || (n == 2 && (vault_no_space(c[0]) || vault_no_space(c[1]) || (syllable(c[0]) && syllable(c[1]))));
+}
+// isWord of js/src/vault.ts (Unicode L, N, M and "_"): the word characters, "_", and the scripts written without spaces.
+// (the letters of those scripts are not word characters of whole_words; their ranges, NO_SPACE of gen_words.mjs, count as
+// word characters here)
+static const uint32_t WORD_NO_SPACE[][2] = {
+    {0x0e00, 0x0eff}, {0x0f00, 0x0fff}, {0x1000, 0x109f}, {0x1780, 0x17ff}, {0x19e0, 0x19ff}, {0x2e80, 0x2fdf},
+    {0x3000, 0x312f}, {0x3190, 0x31ff}, {0x3400, 0x4dbf}, {0x4e00, 0x9fff}, {0xa000, 0xa4cf}, {0xa9e0, 0xa9ff},
+    {0xaa60, 0xaa7f}, {0xf900, 0xfaff}, {0xff66, 0xff9f}, {0x16fe0, 0x18cff}, {0x1aff0, 0x1b2ff}, {0x20000, 0x3ffff},
+};
+static int vault_word(uint32_t c) {
+  return c == '_' || pii_word_cp(c) || in_pairs(WORD_NO_SPACE, sizeof WORD_NO_SPACE / sizeof *WORD_NO_SPACE, c);
+}
+// Rule R3: the end of the cluster at a (before b) when the cleaner may peel it whole (CR LF, or the rest of it Extend, ZWJ or
+// SpacingMark characters none of which is a letter), else SIZE_MAX.
+static size_t left_cluster(const uint32_t *cp, size_t a, size_t b) {
+  if (cp[a] == 0xd && a + 1 < b && cp[a + 1] == 0xa) return a + 2;
+  size_t e = a + 1;
+  if (edge_control(cp[a])) return e;
+  for (; e < b && edge_extend(cp[e]); e++)
+    if (edge_letter(cp[e])) return SIZE_MAX;
+  return e;
+}
+// The start of the cluster that ends at b (after a) when the cleaner may peel it whole, else SIZE_MAX; *stop: where the
+// walk back over the cluster's marks stopped (the result does not depend on a while that place is after a).
+static size_t right_cluster(const uint32_t *cp, size_t a, size_t b, size_t *stop) {
+  size_t s = b - 1;
+  if (cp[s] == 0xa && s > a && cp[s - 1] == 0xd) return *stop = s - 1;
+  int letter = 0;
+  while (s > a && edge_extend(cp[s])) letter |= edge_letter(cp[s]), s--;
+  *stop = s;
+  if (edge_extend(cp[s]) || letter) return SIZE_MAX;
+  if (edge_control(cp[s]) && s + 1 < b) return SIZE_MAX;  // a control takes no mark: the cluster at the edge is the marks alone
+  if (s > a && edge_prepend(cp[s - 1])) return SIZE_MAX;
+  return s;
+}
+
+int pii_value_edges(const uint32_t *cp, size_t n, size_t start, size_t end, int label, size_t *oa, size_t *ob) {
+  if (start >= end || end > n) return 0;
+  const size_t len = end - start, none = SIZE_MAX;
+  size_t *partner = malloc(len * sizeof *partner), *prev = malloc(len * sizeof *prev), top[EDGE_KINDS];
+  if (!partner || !prev) {
+    free(partner), free(prev);
+    return -1;
+  }
+  size_t quotes[3] = {0, 0, 0};  // " ' `
+#define QI(c) ((c) == '"' ? 0 : (c) == '\'' ? 1 : 2)
+  for (size_t k = 0; k < EDGE_KINDS; k++) top[k] = none;
+  for (size_t i = start; i < end; i++) {
+    partner[i - start] = none;
+    int k;
+    if ((k = opens(cp[i])) >= 0) {
+      prev[i - start] = top[k];
+      top[k] = i;
+    } else if ((k = closes(cp[i])) >= 0) {
+      if (top[k] != none) {
+        const size_t j = top[k];
+        top[k] = prev[j - start];
+        partner[i - start] = j;
+        partner[j - start] = i;
+      }
+    } else if (edge_quote(cp[i])) quotes[QI(cp[i])]++;
+  }
+  size_t a = start, b = end, s, e;
+  // (right_cluster kept for one b while its walk stopped after a: a long run of marks at the right edge is walked once,
+  // however many characters the left edge loses)
+  size_t memo_b = none, memo_r = none, memo_stop = 0;
+#define RIGHT() (memo_b != b || memo_stop <= a ? (memo_b = b, memo_r = right_cluster(cp, a, b, &memo_stop)) : memo_r)
+  while (a < b && (s = RIGHT()) != none && edge_space(cp[s])) b = s;
+  while (a < b && (e = left_cluster(cp, a, b)) != none && edge_space(cp[a])) a = e;
+  const size_t ws = a, we = b;
+  while (a < b && label != PII_SECRET) {
+    s = RIGHT();
+    const uint32_t last = s != none ? cp[s] : 0xffffffffu;
+    if (s != none &&
+        (edge_space(last) || (edge_stop(last) && !(last == '.' && label == PII_ORG)) || opens(last) >= 0 ||
+         (closes(last) >= 0 && (partner[s - start] == none || partner[s - start] < a)) ||
+         (edge_quote(last) && quotes[QI(last)] == 1))) {
+      if (edge_quote(last)) quotes[QI(last)] = 0;
+      b = s;
+      continue;
+    }
+    e = left_cluster(cp, a, b);
+    const uint32_t first = e != none ? cp[a] : 0xffffffffu;
+    if (e != none &&
+        (edge_space(first) || (edge_stop(first) && first != '.') || closes(first) >= 0 ||
+         (opens(first) >= 0 && !(partner[a - start] != none && partner[a - start] < b)) ||
+         (edge_quote(first) && quotes[QI(first)] == 1))) {
+      if (edge_quote(first)) quotes[QI(first)] = 0;
+      a = e;
+      continue;
+    }
+    if (s != none && e != none && e <= s &&
+        ((opens(first) >= 0 && partner[a - start] == s) || (edge_quote(first) && last == first && quotes[QI(first)] == 2))) {
+      if (edge_quote(first)) quotes[QI(first)] = 0;
+      a = e;
+      b = s;
+      continue;
+    }
+    if (first == 'b' && b - a >= 2 && edge_quote(cp[a + 1]) && !(a > 0 && vault_word(cp[a - 1]))) {
+      const size_t qe = left_cluster(cp, a + 1, b);
+      if (qe != none) {
+        if (quotes[QI(cp[a + 1])]) quotes[QI(cp[a + 1])]--;
+        a = qe;
+        continue;
+      }
+    }
+    break;
+  }
+#undef QI
+#undef RIGHT
+  free(partner), free(prev);
+  if (label == PII_DATE_OF_BIRTH && b - a > 11) {  // an ISO timestamp: cut at the date
+    const uint32_t *t = cp + a;
+    int stamp = 1;
+    for (int i = 0; i < 10 && stamp; i++) stamp = i == 4 || i == 7 ? t[i] == '-' : t[i] >= '0' && t[i] <= '9';
+    if (stamp && (t[10] == 'T' || t[10] == 't') && t[11] >= '0' && t[11] <= '9') b = a + 10;
+  }
+  if (a >= b) return 0;
+  if (!(a == ws && b == we) && !findable(cp + a, b - a)) a = ws, b = we;
+  *oa = a;
+  *ob = b;
+  return 1;
+}
+
+int pii_clitic_label(int label) { return label == PII_PERSON || label == PII_PERSON_L2 || label == PII_EMAIL || label == PII_PHONE; }
+
+int pii_clitic_stem(const uint32_t *cp, size_t n, size_t start, size_t end, int label) {
+  size_t a, b;
+  if (pii_value_edges(cp, n, start, end, label, &a, &b) != 1) return 0;  // (without memory: no stop, as in 1.7.2)
+  uint32_t base[3];
+  size_t k = 0;
+  for (size_t i = a; i < b && k < 3; i++)  // base characters: not Extend, ZWJ, SpacingMark or a conjoining vowel or final
+    if (!edge_extend(cp[i]) && !(cp[i] >= 0x1160 && cp[i] <= 0x11ff) && !(cp[i] >= 0xd7b0 && cp[i] <= 0xd7ff)) base[k++] = cp[i];
+  return findable(base, k);
+}
+
 // ---------------------------------------------------------------- whole words (isWordChar, wordStart, wordEnd of js/src/table.ts)
 int pii_word_cp(uint32_t c) {
   size_t lo = 0, hi = sizeof PII_WORD_TABLE / sizeof PII_WORD_TABLE[0];
@@ -334,14 +535,30 @@ int pii_particles_only(const uint32_t *cp, size_t n) {
     }
   return ok[n];
 }
-static size_t word_end(const uint32_t *cp, size_t n, size_t b) {
+int pii_clitic_at(const uint32_t *cp, size_t e, size_t limit) {
+  if (e + 1 >= limit || (cp[e] != 0x27 && cp[e] != 0x2019) || (cp[e + 1] != 's' && cp[e + 1] != 'S')) return 0;
+  if (e + 2 >= limit) return 1;
+  const uint32_t c = cp[e + 2];
+  return !(pii_same_word(c, 0) || (pii_joiner(c) && e + 3 < limit && pii_same_word(cp[e + 3], 0)));
+}
+// Rule R2: what the end of a span may stop at (NULL: the 1.7.2 widening).
+typedef struct {
+  int label;
+  size_t start;  // the span's start after its own widening, grapheme snapping and cell clamping
+  size_t limit;  // the end of its cell, else the text's length
+} clitic_t;
+// End of the word of cp[b - 1]; with cl, the widening of a PERSON, PERSON_L2, EMAIL or PHONE span stops before an apostrophe
+// and one "s" or "S" that ends the word when the value the vault would learn from the stopped span is findable.
+static size_t word_end(const uint32_t *cp, size_t n, size_t b, const clitic_t *cl) {
   if (b == 0 || !pii_word_cp(cp[b - 1])) return b;
-  const int h = pii_hangul(cp[b - 1]);
+  const int h = pii_hangul(cp[b - 1]), stop = cl && !h && pii_clitic_label(cl->label);
   size_t e = b;
   while (e < n) {
     if (pii_same_word(cp[e], h)) e++;
-    else if (pii_joiner(cp[e]) && e + 1 < n && pii_same_word(cp[e + 1], h)) e++;
-    else break;
+    else if (pii_joiner(cp[e]) && e + 1 < n && pii_same_word(cp[e + 1], h)) {
+      if (stop && pii_clitic_at(cp, e, cl->limit) && pii_clitic_stem(cp, n, cl->start, e < cl->limit ? e : cl->limit, cl->label)) break;
+      e++;
+    } else break;
   }
   return h && e > b && pii_particles_only(cp + b, e - b) ? b : e;
 }
@@ -371,16 +588,21 @@ static size_t snap_words(pii_cspan *s, size_t n, const uint32_t *cp, size_t ncp,
     w[i].s = x;
     w[i].len = x.end - x.start;
     if (x.start >= x.end) continue;
-    size_t a = word_start(cp, ncp, x.start), b = word_end(cp, ncp, x.end);
+    size_t a = word_start(cp, ncp, x.start);
     while (a > 0 && !bound[a]) a--;
-    while (b < ncp && !bound[b]) b++;
+    const pii_cell *cell = NULL;
     if (cells) {
       while (j < ncells && cells[j].end <= x.start) j++;
       if (j < ncells && cells[j].start <= x.start && x.end <= cells[j].end) {
-        if (a < cells[j].start) a = cells[j].start;
-        if (b > cells[j].end) b = cells[j].end;
+        cell = &cells[j];
+        if (a < cell->start) a = cell->start;
       }
     }
+    // (the end, with the start the span has by now: rule R2 judges the value from that start)
+    const clitic_t cl = {x.label, a, cell ? cell->end : ncp};
+    size_t b = word_end(cp, ncp, x.end, x.keep ? NULL : &cl);
+    while (b < ncp && !bound[b]) b++;
+    if (cell && b > cell->end) b = cell->end;
     w[i].s.start = a;
     w[i].s.end = b;
   }
@@ -719,6 +941,9 @@ static size_t allow_filter(const pii_text *tx, pii_cspan *s, size_t n, const pii
   return k;
 }
 
+// A span whose characters overlap resolution keeps covered as in 1.7.2 (pii_cspan.keep).
+static int guarded(const pii_cspan *s) { return s->label == PII_SECRET || s->keep; }
+
 // Sorted, non-overlapping spans a and block regions b -> *out (malloc'ed, capacity na + nb): overlapping spans become one,
 // with the label, source and key of its block region of the smallest key (5.3).
 static int merge_blocks(const pii_cspan *a, size_t na, const pii_cspan *b, size_t nb, pii_cspan **out, size_t *n) {
@@ -729,8 +954,10 @@ static int merge_blocks(const pii_cspan *a, size_t na, const pii_cspan *b, size_
   while (i < na || j < nb) {
     const pii_cspan x = j >= nb || (i < na && a[i].start < b[j].start) ? a[i++] : b[j++];
     if (k && x.start < o[k - 1].end) {
+      const uint8_t keep = guarded(&o[k - 1]) || guarded(&x);
       if (x.end > o[k - 1].end) o[k - 1].end = x.end;
       if (wins(&x, 0, &o[k - 1], 0)) take(&o[k - 1], &x);
+      o[k - 1].keep = keep;
     } else o[k++] = x;
   }
   *n = k;
@@ -820,7 +1047,7 @@ int pii_table_apply_lists(const pii_text *tx, const pii_cspan *spans, size_t n, 
     pii_cspan *x = all.p;
     size_t *xc = clip_cell.p, k = 0;
     for (size_t i = 0; i < all.n; i++) {
-      size_t a = words ? word_start(tx->cp, tx->n, x[i].start) : x[i].start, b = words ? word_end(tx->cp, tx->n, x[i].end) : x[i].end;
+      size_t a = words ? word_start(tx->cp, tx->n, x[i].start) : x[i].start, b = words ? word_end(tx->cp, tx->n, x[i].end, NULL) : x[i].end;
       while (a > 0 && !bound[a]) a--;
       while (b < tx->n && !bound[b]) b++;
       const pii_cell *cell = &c[xc[i]];
@@ -867,8 +1094,10 @@ int pii_table_apply_lists(const pii_text *tx, const pii_cspan *spans, size_t n, 
   }
   for (size_t g0 = 0; g0 < all.n;) {
     size_t g1 = g0 + 1, end = s[g0].end, pick = g0;
+    uint8_t keep = guarded(&s[g0]);
     for (; g1 < all.n && s[g1].start < end; g1++) {
       if (s[g1].end > end) end = s[g1].end;
+      keep |= guarded(&s[g1]);
       const pii_cspan *x = &s[g1], *p = &s[pick];
       if (x->source == PII_SOURCE_BLOCK) {
         if (p->source != PII_SOURCE_BLOCK || pii_key_less(x, p)) pick = g1;
@@ -878,6 +1107,7 @@ int pii_table_apply_lists(const pii_text *tx, const pii_cspan *spans, size_t n, 
     res[nres] = s[pick];
     res[nres].start = s[g0].start;
     res[nres].end = end;
+    res[nres].keep = g1 - g0 > 1 && keep;
     nres++;
     g0 = g1;
   }

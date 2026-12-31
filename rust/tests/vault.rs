@@ -347,7 +347,8 @@ fn model_spans_lose_what_their_boundary_took_and_short_values_stay_where_found()
     assert_eq!((spans[0].text(u), spans[0].char_start, spans[0].char_end, spans[0].utf16_start, spans[0].utf16_end), ("Kim Minsu", 3, 12, 3, 12));
 }
 
-// ("growth" in the name: tool/test-all.sh runs it alone, after the suites, so that no other suite distorts the ratios)
+// ("growth" in the name: the private release gate runs it alone, after the suites, so that no other suite distorts the
+// ratios)
 #[test]
 fn growth_with_vault_spans_and_redact() {
     if skip_timing("growth_with_vault_spans_and_redact") {
@@ -421,7 +422,7 @@ fn growth_with_vault_spans_and_redact() {
     });
 }
 
-// ("growth" in the name: tool/test-all.sh runs it alone, after the suites)
+// ("growth" in the name: the private release gate runs it alone, after the suites)
 #[test]
 fn growth_long_values_that_repeat_themselves() {
     if skip_timing("growth_long_values_that_repeat_themselves") {

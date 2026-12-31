@@ -2,14 +2,18 @@ English | [한국어](README.ko.md) | [繁體中文](README.zh-Hant.md)
 
 # @newmean-ai/pii
 
-**Mask PII before it reaches OpenAI, Anthropic or any LLM.** Detect and mask personal information (names, emails, phone numbers, addresses, IDs, …) in text **in the browser or on the device**, so the original text never leaves it. With a vault, the real values come back in the model's reply and in the tool calls you allow (since 1.7.2).
+**Mask PII before it reaches OpenAI, Anthropic or any LLM.** Detect and mask personal information (names, emails, phone numbers, addresses, IDs, …) in text **in the browser or on the device**, so the original text never leaves it. With a vault, masking is reversible: a value is replaced by a numbered placeholder such as `[PERSON_1]`, and the real values come back in the model's reply and in the tool calls you allow (since 1.7.2).
 
 - 54 languages, 11 labels plus 2 level-2 labels for indirect identifiers (IP addresses are learned as `ID_NUMBER`); an optional
   pattern layer (e-mail, URL, card/account, phone, Korean resident number) is off by default
 - Four model sizes: **nano 2.6 MB**, **small 7.1 MB**, **medium 11.3 MB** (default), **large 15.5 MB**
-- Runs in WebAssembly: the SDK's own built-in engine (default, about 13 KB) or onnxruntime-web
+- JavaScript and TypeScript (type definitions included), in the browser and Node.js, through WebAssembly: the SDK's own
+  built-in engine (default, about 13 KB) or onnxruntime-web
 - Free for any use, including commercial use
-- The same models for Python, iOS, Android and Flutter ([Install](#install))
+- The same models for Python (one `pip install`: no Docker, no service to run, no other packages), iOS, Android and Flutter
+  ([Install](#install))
+- Used in your own code, before calls to the OpenAI and Anthropic APIs (GPT and Claude models) or any other LLM: it is a
+  library, not a plug-in for the ChatGPT or Claude apps
 - Integrations: the Vercel AI SDK, LangChain and LangChain.js, the LiteLLM proxy, Presidio and Langfuse
   ([Questions](#questions))
 
@@ -33,8 +37,8 @@ See [js/README.md](js/README.md) for the full API.
 |---|---|---|
 | Browser, Node.js | [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii) | `npm install @newmean-ai/pii` |
 | Python 3.9+ | [`newmean-pii`](https://pypi.org/project/newmean-pii/) | `pip install newmean-pii` |
-| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | add `https://github.com/newmean-ai/pii`, from `1.7.3` |
-| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.3")` |
+| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | add `https://github.com/newmean-ai/pii`, from `1.7.4` |
+| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.4")` |
 | Flutter, Dart | [`newmean_pii`](https://pub.dev/packages/newmean_pii) | `flutter pub add newmean_pii` |
 | Rust | [`newmean-pii`](https://crates.io/crates/newmean-pii) | `cargo add newmean-pii` |
 
@@ -85,7 +89,7 @@ delimiters, quotes and line breaks are never masked, so the output is still a va
 model reads as names, emails, phone numbers or usernames in at least 80% of its cells is masked whole (source `"table"`);
 the header row and free-text columns never take part in that vote. With `context: "header"`, each cell of a column of
 mostly distinct values is also read on its own after its column title (`"<header>: <value>"`), which finds names split into
-first and last name columns: on 556 survey and form exports in 54 languages, large then misses 1.4% of PII characters
+first and last name columns: on 556 survey and form exports in 54 languages, large (SDK 1.2) then misses 1.4% of PII characters
 instead of 6.2% and masks 12.3% of PII-free cells instead of 9.6% (all sizes under [Results](#results)). It costs one more
 model call per such cell (about twice the time of table mode). Every package has table mode (Swift, Kotlin and Dart: `detectTable`,
 `redactTable`; C: `pii_detect_table`).
@@ -140,7 +144,7 @@ recognizer, one per language ([guide](python/README.md#integrations)). Presidio 
 
 On four external datasets that none of our models was trained on, newmean-pii-medium (the default) leaves 11.5% (KDPII,
 Korean), 6.3% (OpenPII, 30 languages), 7.7% (Nemotron-PII, English) and 21.5% (Gretel finance) of the PII characters
-unmasked, model only. Every size, label and language: [Results](#results) and
+unmasked, model only (models v1.1, release 1.2.0). Every size, label and language: [Results](#results) and
 [pii.newmean.ai/results](https://pii.newmean.ai/results/). No detector finds everything: use it to lower what is sent,
 not as a guarantee of anonymity.
 
@@ -148,7 +152,9 @@ not as a guarantee of anonymity.
 
 `PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH` and `SECRET`,
 plus `PERSON_L2` and `URL_L2` for indirect identifiers, in 54 languages. It reads chats, forms, e-mails, logs, JSON and
-tables (CSV, TSV).
+tables (CSV, TSV). If you mask level 1 only (`LEVEL1_LABELS`), put the names you know on the block list in full: level 1
+relies on the model's reading of level 2, and the label filter does not fold `PERSON_L2` into `PERSON`, so a full name
+whose surname the model reads as `PERSON_L2` stays visible ([Labels](js/README.md#labels)).
 
 ### Can I use it in a commercial product?
 
@@ -169,7 +175,8 @@ Yes. The SDK code and the model weights are licensed under Apache-2.0 ([License]
 Found a miss? [Report it](https://github.com/newmean-ai/pii/issues/new?template=missed-pii.yml) with a made-up text of the same shape (issues are public).
 
 Share of PII characters left unmasked (miss %, lower is better), model only, on newmean-pii-dataset (public test) and four external
-datasets none of our models was trained on. Full table with over-masking, parameters and speed: [technical report, Section 6](docs/report/REPORT.md);
+datasets none of our models was trained on. Our rows are the models v1.1 as measured for release 1.2.0; the other rows were
+measured for release 1.0.0. Full table with over-masking, parameters and speed: [technical report, Section 6](docs/report/REPORT.md);
 weekly scores on newmean-pii-dataset (public and private test): [leaderboard](https://huggingface.co/spaces/newmean-ai/pii-leaderboard).
 
 | model | download | public test (54 lang.) | KDPII (ko) | OpenPII (30 lang.) | Nemotron-PII (en) | Gretel finance |
@@ -191,7 +198,7 @@ weekly scores on newmean-pii-dataset (public and private test): [leaderboard](ht
 How to read it: our models were trained on data of the same design as newmean-pii-dataset (public test), while the other detectors see it
 for the first time and some follow other labelling policies (for example, leaving organisations unmasked), so that column shows
 how each serves this masking policy; the four external columns are the fairer comparison. \* Trained on OpenPII data (Rampart)
-or on data that overlaps it (KoELECTRA). GLiNER2-PII ran on Gretel in its library's long-text mode. On phones (mean of four)
+or on data that overlaps it (KoELECTRA). GLiNER2-PII ran on Gretel in its library's long-text mode. On phones (mean of four, release 1.0.0)
 the 11.3 MB model takes about 26 ms for a 40-token message. With SDK 1.2 (the Python package as shipped) every number of our
 models in this table stays within 0.04 points, because the SDK changes only texts with emoji or keycaps.
 
@@ -240,7 +247,7 @@ masks an emoji in 7.42% (large), 9.46% (medium), 16.69% (small) and 21.88% (nano
 | newmean-pii-small | 20.57% | 0.89% |
 | newmean-pii-nano | 26.33% | 1.00% |
 
-Survey and form exports, miss % / PII-free data cells masked %: 556 files (121,272 cells, 54 languages) written by Claude
+Survey and form exports (SDK 1.2), miss % / PII-free data cells masked %: 556 files (121,272 cells, 54 languages) written by Claude
 Opus 5.5, which wrote none of our training data; the set was built after the SDK options were fixed and scored once.
 
 | model | whole file, model only | table mode (default) | table mode + `context: "header"` | `detect` on each cell |
@@ -291,7 +298,7 @@ passages were corrected (built-in engine size, the lists example, label names th
 What 1.5 changes. SDK 1.5.0, same v1.1 models; speed only. On arm64 (Apple silicon, iPhone, 64-bit Android) the native core
 of the Python, Swift, Android and Flutter packages now fuses multiply and add in its matrix kernel and works on 16 output
 columns at a time, like the npm package's relaxed-SIMD build: about 1.5 times as fast (medium on Apple M5 Pro, one thread:
-a short text 14.9 → 10.2 ms, 1,000 tokens 550 → 349 ms). Logits differ from 1.4.1 in the last bits, so a span can differ in
+a short text 14.9 → 10.2 ms, 1,062 tokens 550 → 349 ms). Logits differ from 1.4.1 in the last bits, so a span can differ in
 rare cases: on 18,692 development texts and the four sizes, 1 of 74,768 results did. Results on arm64 now equal the npm
 package's relaxed-SIMD build (Chrome, Edge, Firefox) and are no longer bit-identical to x86-64, where nothing changes;
 building the core with `PII_NO_FMA` keeps the 1.4 kernel ([native/core](native/core/README.md#build)). The npm package
@@ -300,7 +307,7 @@ gives the 1.4.1 spans.
 What 1.6 adds. SDK 1.6.0, same v1.1 models; adapters only, and `detect` and `redact` give the 1.5.0 spans. The Python
 package gains `newmean_pii.langchain` (a detector and a ready `PIIMiddleware` for LangChain 1.0+), `newmean_pii.litellm`
 (a guardrail that masks requests or responses inside the LiteLLM proxy, with no second service),
-`newmean_pii.presidio` (a recognizer for Microsoft Presidio, one per language on a single model) and
+`newmean_pii.presidio` (a recognizer for Presidio, one per language on a single model) and
 `newmean_pii.langfuse` (a `mask` function for traces); the npm package gains `@newmean-ai/pii/ai-sdk` (a Vercel AI SDK
 language model middleware) and `@newmean-ai/pii/langchain` (a LangChain.js agent middleware). None of these libraries is a
 dependency: the Python extras `[langchain]`, `[litellm]` and `[presidio]` add them, and `langchain` is an optional peer
@@ -313,7 +320,7 @@ default) or in a direct call of `regexSpans`, the time grew with the square of t
 again from every character of a long run without "@", and every match was compared with all earlier ones, so a service
 that passes long text from outside could be kept busy (32,000 letters took 0.5 s in the npm package and 2 s in Python;
 now about 1 ms in Python and 0.05 ms in npm). The npm, Python, Swift, Android and Flutter packages are fixed; the Rust crate and the C core never had
-this layer. Each package checks the new matcher against the old one on every string of up to 7 characters over six
+this layer. Each package checks the new matcher against the old one on every string of up to 7 characters (6 in Swift) over six
 structural characters and on random Unicode strings. Reported privately by @whatisyourname0 (Joonho Lee). Also in the Python package: the
 LiteLLM guardrail accepts `allow` and `block` entries written in config.yaml. The Rust crate
 [`newmean-pii`](rust/README.md), added after 1.6.0, follows the version. On npm use 1.6.2: 1.6.1 was published there
@@ -361,7 +368,11 @@ LangChain integrations now need langchain 1.4.0 or later in Python, and langchai
 change what 1.6.1 promised; the maintainer approved them. In 1.7.2, large data with thousands of known
 values took seconds per call (with 2,000 known values, about 2 s for 181 KB of JSON rows in npm and in Python). Since
 1.7.3, with 2,000 known values held in the vault before the call, every call on 1 MiB of text or data took at most
-0.79 s in npm and 1.21 s in Python (vault work only, no model; an Apple M5 Pro). Details:
+0.79 s in npm and 1.21 s in Python (vault work only, no model; an Apple M5 Pro). To time it on your machine, run
+`node training/scripts/sdk_checks/bench_vault.mjs --only b1` (after `npm ci && npm run build` in `js/`) or
+`python training/scripts/sdk_checks/bench_vault.py --only b1` (with langchain installed and the extension built in
+place: `python setup.py build_ext --inplace` in `python/`) from a clone of this repository. Both build the same 12
+inputs of 1 MiB each from synthetic values, and `--describe` prints the sha256 of each, equal in both. Details:
 [js/README.md](js/README.md#putting-the-values-back-vault), [python/README.md](python/README.md#integrations).
 
 x86-64 ([issue #3](https://github.com/newmean-ai/pii/issues/3)). The native core of the Python, Swift, Android, Flutter
@@ -404,6 +415,20 @@ cannot follow the field into the request. We found both in our own tests before 
 personal information in these fields, upgrade. The four native packages change only their version. From 1.7.3 on, the public commit credits a contributor's commit with a `Co-authored-by` line (asked on
 [pull request #1](https://github.com/newmean-ai/pii/pull/1)); the two contributors of 1.7.2, @Mramaran and
 @kyleoliver-gnomai, are credited above and in the 1.7.2 release notes.
+
+What 1.7.4 changes. SDK 1.7.4, same v1.1 models. **The text that `redact` gives by default changes**, in all six packages:
+punctuation next to a masked value, and a possessive 's after a name, an email address or a phone number, now mostly stay in
+the text. "He lives at 12 Main St." gives "He lives at [ADDRESS].", and "Kim's car" gives "[PERSON]'s car". A password is
+masked as marked, a value of one or two characters keeps its punctuation inside the mask ("I met Al." gives
+"I met [PERSON]"), other labels and a value too short to be found again keep the 's inside it ("McDonald's", "Al's"), and
+where the model marks the 's as well, it is masked with the value. If your app stores masked text, compares it or tests it, look at the output before you upgrade. `allow` is compared with
+the name before 's: with "Kim" in `allow`, "Kim's" stays as written too, except where the model marks the 's as well. A `block`
+entry for a name, an email address or a phone number also matches before 's. A vault saved by an earlier version with the value
+"Kim's" still finds and restores it, and the next "Kim" without 's gets a new number. On the public test
+([docs/results](docs/results/models-v1.1-public-test.md)), 1.7.4 gives the same spans as 1.7.3 with large, medium and nano; with
+small one row of 17,058 changes, which lowers small's Urdu over-masking from 1.41% to 1.40%, and every figure shown in that table
+stays the same. The punctuation and the possessive were reported in [issue #5](https://github.com/newmean-ai/pii/issues/5) by
+@johnsathya-dev.
 
 ## Repository layout
 

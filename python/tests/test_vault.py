@@ -2485,8 +2485,13 @@ def test_message_names_take_time_in_proportion_to_their_size():
         assert "Given0 Family0" not in got.messages[0].name and "PERSON_50" in got.messages[0].name
         return out
 
-    best(200)
-    a, b, c = best(400), best(800), best(1600)
+    # (n from 12,800 since 1.7.4: at 400 the smallest size took about 2.6 ms, where one timer reading or one pause of the
+    # collector is a ratio; and a name joined with ", " takes 2.45 to 2.76 times for each doubling from 3,200 to 12,800
+    # names (it passes 65,536 characters near 3,700), then 1.98 to 2.29 for each doubling up to 51,200, while the same
+    # name joined with "-" takes 1.94 to 2.13 all the way; so all three sizes lie above that stretch, as KT18 of 1.7.3
+    # placed npm's. The bound and the fastest of three stay. The 1.7.4 freeze checklist, section 8)
+    best(6400)
+    a, b, c = best(12800), best(25600), best(51200)
     assert b / a <= 3 and c / b <= 3, (a, b, c)
 
 
@@ -3395,8 +3400,10 @@ def test_options_joined_names_take_time_in_proportion_to_their_size():
         assert "Given0_Family0" not in got.messages[0].name and "PERSON_50" in got.messages[0].name
         return out
 
-    best(200)
-    a, b, c = best(400), best(800), best(1600)
+    # (n from 3,200 since 1.7.4: at 400 the smallest size took about 1.9 ms, where one timer reading or one pause of the
+    # collector is a ratio; the bound and the fastest of three stay. The 1.7.4 freeze checklist, section 8)
+    best(1600)
+    a, b, c = best(3200), best(6400), best(12800)
     assert b / a <= 3 and c / b <= 3, (a, b, c)
 
 

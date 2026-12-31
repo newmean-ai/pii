@@ -8,7 +8,7 @@ Flutter·Dart 앱에서 텍스트 속 개인정보를 **기기 안에서** 찾�
 
 ```yaml
 dependencies:
-  newmean_pii: ^1.7.3
+  newmean_pii: ^1.7.4
 ```
 
 ```dart
@@ -114,11 +114,14 @@ modelFile(size, file)          // 'q4', 'q4e', 'tokenizer'의 공개 경로·크
   `"model+regex"`, `"table"`, `"block"` 중 하나입니다. `mask`는 코드 포인트마다 마스크 문자 하나를 씁니다.
 - **이모지**: 기본으로 이모지는 모델이 읽는 텍스트에서 빠지므로 모델이 이모지를 개인정보로 읽지 않습니다. 오프셋은 그대로 입력 기준이고, 구간 안의
   이모지는 구간을 둘로 나눕니다. `keepEmoji: true`면 모델이 텍스트를 그대로 읽습니다(1.0 동작).
-- **낱말 단위**: 기본으로(1.3.0부터) 낱말 중간에서 시작하거나 끝나는 구간을 낱말 전체로 넓힙니다("R23" → `[ID_NUMBER]23`이 아니라 `[ID_NUMBER]`). 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strictShortNames`를 씁니다. `wholeWords: false`면 1.2와 같은 구간을 받습니다.
+- **낱말 단위**: 기본으로(1.3.0부터) 낱말 중간에서 시작하거나 끝나는 구간을 낱말 전체로 넓힙니다("R23" → `[ID_NUMBER]23`이 아니라 `[ID_NUMBER]`). 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 1.7.4부터 PERSON, PERSON_L2, EMAIL, PHONE은 소유격 "'s"(아포스트로피 ' 또는 ’ 뒤에 낱말을 끝내는 s나 S 하나) 앞에서 넓히기를 멈춥니다("Kim's car" → "[PERSON]'s car"). 다른 라벨과 혼자서는 다시 찾기에 너무 짧은 값은 그대로 넓힙니다("McDonald's", "St Mary's", "Al's"). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strictShortNames`를 씁니다. `wholeWords: false`면 1.2와 같은 구간을 받습니다.
+
+- **구간 가장자리**(1.7.4부터): `redact`와 `redactTable`은 vault가 값을 배울 때처럼 구간 가장자리에서 값이 아닌 것을 빼고 가립니다. 공백, 문장 부호(ORG 끝의 "."는 빼지 않음: "Tiffany & Co."), 짝이 구간 안에 없는 괄호나 따옴표, 값 전체를 감싼 한 쌍, 바이트 문자열의 "b'"입니다. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". 돌려주는 구간과 `replace`가 받는 구간도 이렇게 다듬은 구간입니다. SECRET은 표시된 그대로 가리고(비밀번호는 "!"로 끝날 수 있음), DATE_OF_BIRTH는 타임스탬프의 시각까지 가리며, 한두 글자 값은 문장 부호를 함께 가리고("I met Al." → "I met [PERSON]"), 가장자리가 글자와 그 악센트, CR과 LF를 떼어 놓지 않습니다. 모델이 표시한 구간(낱말 넓힘 뒤)을 그대로 주고받는 것은 `detect`, `detectTable`, `applyRedaction`입니다. `allow`는 "'s" 앞에서 멈춘 구간과 비교합니다. `allow`에 "Kim"이 있으면 "Kim's"는 그대로 둡니다. 모델이 "'s"까지 표시할 때도 있습니다(시험한 문장에서 nano는 가끔, small은 드물게, medium과 large는 한 번도 없음). 그러면 이름과 함께 가려지고 `allow`의 "Kim"으로는 남지 않지만, "Kim's"라는 항목은 남길 수 있습니다.
 - **짧은 값**: `strictShortNames: true`면 모델이 8토큰 이하로 읽는 글(설문 응답, 표 칸)은 근거가 더 있어야 사람 이름으로 봅니다. 「경기」, 「남성」, 「네이버」는 그대로 두고 「김민지」, "Maria Lopez"는 여전히 찾습니다. large에서 개인정보 없는 짧은 설문 항목을 가린 비율은 7.9%에서 4.3%로 줄고, 단독 이름을 찾은 비율은 98.9%에서 96.5%로 줄어듭니다. 긴 글은 그대로입니다.
+  이 수치는 1.3.0 출시 때 잰 값입니다.
 - **버전**: `pii.version`은 모델 버전(1.1.0)이고 패키지 버전은 `pii.info.packageVersion`(= `nativeVersion`)입니다.
-- **Isolate**: `detect`와 `redact`는 모델을 백그라운드 isolate(`Isolate.run`)에서 돌리므로 UI가 멈추지 않습니다. 추가 비용은
-  호출당 약 0.5 ms입니다. 로드한 모델 하나를 모든 호출이 함께 쓰고, 호출이 겹쳐도 됩니다. `detect`를 여러 번
+- **Isolate**: `detect`와 `redact`는 모델을 백그라운드 isolate(`Isolate.run`)에서 돌리므로 UI가 멈추지 않습니다. 호출당
+  추가 비용은 작습니다. 로드한 모델 하나를 모든 호출이 함께 쓰고, 호출이 겹쳐도 됩니다. `detect`를 여러 번
   동시에 부르면 여러 코어에서 병렬로 돕니다. 직접 만든 백그라운드 isolate 안에서는 `detectSync`로 한 단계를 줄일 수
   있습니다.
 - **메모리**: 로드한 모델은 대략 파일 크기에 토크나이저를 더한 만큼 차지합니다. `dispose()`는 실행 중인 호출이 끝난 뒤
@@ -184,9 +187,7 @@ final r = await pii.redact('제주, 박지훈');  // NFC 텍스트
 ```
 
 - `block`: 낱말 경계에서 시작하고 끝나는 항목은 모두 그 항목의 레이블로 가립니다(출처 `"block"`). 모델이 찾지 못한 곳도,
-  `labels`로 끈 레이블도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은
-  "Kimberly" 안에서 맞지 않고, "Kim's"나 "Kim-Lee"에서도 맞지 않습니다(`wholeWords`처럼 아포스트로피와 하이픈이 낱말을
-  잇습니다). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 레이블을 쓰고 allow로 빠지지 않습니다.
+  `labels`로 끈 레이블도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은 "Kimberly"나 "Kim-Lee" 안에서 맞지 않습니다(`wholeWords`처럼 아포스트로피와 하이픈이 낱말을 잇습니다). 다만 PERSON, PERSON_L2, EMAIL, PHONE 항목은 소유격 앞에서도 맞아 "Kim's", "Kim’s", "Kim'S", "Kim’S"는 "[PERSON]'s"가 됩니다(1.7.4부터). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 레이블을 쓰고 allow로 빠지지 않습니다.
 - `allow`: 구간 글 전체가 항목과 같으면 가리지 않습니다. `label`이 있으면 그 레이블 계열의 구간만 허용합니다(PERSON은
   PERSON_L2, URL은 URL_L2 포함). 구간 전체를 비교하므로 모델이 구간을 어디서 끝내느냐에 달려 있습니다. 「제주도」 구간은
   "제주"로 허용되지 않으니, 두 형태가 다 나오면 둘 다 넣으세요.
@@ -235,20 +236,18 @@ await pii.redactTable(tsv, delimiter: '\t', vote: false, mode: RedactMode.mask);
 ```
 
 설문·양식 내보내기에서 표 모드는 이름·성이 나뉜 열의 이름을 많이 놓칩니다. `context: 'header'`를 쓰면 놓침이 약 4분의 1로
-줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값:
+줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값(SDK 1.2):
 [저장소 README](https://github.com/newmean-ai/pii/blob/main/README.ko.md#표csv-tsv).
 
 ## 결과
 
 이 패키지를 거친 스팬은 같은 모델 파일에서 Python 평가기와 같습니다(실행마다 검증 텍스트 412개, npm 패키지의 일치
-테스트): large·medium·small(q4, q4e), nano q4e, sensitivity 0.5의 medium q4e는 412/412, sensitivity 0과 −1의 nano q4는
-410/412. 다른 두 행에서는 평가기가 레이블이 다른 겹친 스팬 두 개를 내고, `detect`는 npm 패키지처럼 이를 한 영역으로
-합칩니다. 이모지, 국기, 결합 문자, CRLF, NUL, 짝 없는 서로게이트를 섞은 합성 텍스트 151개(nano·medium, `regex` 켜고
-끈 경우)에서 스팬, source, 세 가지 가림 모드 결과가 604건 모두 npm 패키지와 같았습니다.
+테스트. 1.7.3 출시 기준 macOS에서 잰 값): large q4e와 sensitivity 0.5의 medium q4e는 412/412, large q4·medium(q4, q4e)·small(q4,
+q4e)은 411/412, nano q4는 410/412, nano q4e는 409/412, sensitivity −1의 nano q4는 408/412. 다른 행에서는 평가기의 스팬이 문자소 클러스터(벵골 문자, 텔루구 문자,
+또는 힌디어와 마라티어를 적는 문자) 중간에서 시작하거나 끝나고, `detect`는 npm 패키지처럼 스팬을 클러스터 전체로 넓힙니다. 이모지, 국기, 결합 문자, CRLF, NUL, 짝 없는 서로게이트를 섞은 합성 텍스트(nano·medium, `regex` 켜고
+끈 경우)에서도 1.0.0 출시 때 스팬, source, 세 가지 가림 모드 결과가 모두 npm 패키지와 같았습니다.
 
-Apple M5 Pro(macOS)에서 한 번에 한 호출, 한 문장 텍스트 기준 `detect` 속도: nano 약 11 ms, medium 약 16 ms(백그라운드
-isolate가 약 0.5 ms를 더함). 폴더에서 로드(SHA-256 검사 포함): nano 40 ms, medium 110 ms, large 145 ms. 휴대폰은 더
-느립니다. 웹 패키지의 휴대폰 측정은 기술 보고서를 보세요.
+휴대폰은 노트북보다 느립니다. 웹 패키지의 휴대폰 측정은 기술 보고서를 보세요.
 
 54개 언어 정확도와 다른 탐지기 비교: [저장소 README](https://github.com/newmean-ai/pii#results)와 기술 보고서, 주간
 점수는 [리더보드](https://huggingface.co/spaces/newmean-ai/pii-leaderboard).

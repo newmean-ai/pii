@@ -61,7 +61,7 @@ import { piiMiddleware as langchainMiddleware } from "../src/langchain";
 import type { Redactor } from "../src/redactor";
 import type { Span } from "../src/types";
 import { createVault } from "../src/vault";
-import { measureSegments } from "./growth-floor";
+import { FLOOR_MS, LIMIT, MAX_BATCH, RUNS, measureSegments } from "./growth-floor";
 
 type Position = "user" | "system" | "tool-text" | "tool-data" | "block-data" | "assistant-unrecorded" | "assistant-recorded" | "tool-input-unrecorded" | "other-fields";
 type Framework = "ai-sdk" | "langchain";
@@ -856,3 +856,22 @@ for (const g of GROWTH) {
     }
   });
 }
+
+// TM2 of the 1.7.4 standard: the verdict of this file as signed. 412 places; a size is the fastest of RUNS fresh calls,
+// or under FLOOR_MS the fastest per-call time of RUNS batches (each over FLOOR_MS, at most MAX_BATCH calls); a ratio
+// over LIMIT measures the sizes once more, and a second ratio over it fails. Neither the bound nor the number of places
+// goes down to make the file shorter (150 s is a target, not a verdict). W1 is out (section 1 of the standard), so the
+// 20 places of KT18 keep their segments (TM3).
+describe("TM2: the verdict of the vault doubling tests", () => {
+  it("412 places; bound 3, three runs, a floor of 10 ms, batches of at most 4,096 calls", () => {
+    let places = 0;
+    for (const g of GROWTH) {
+      for (const framework of FRAMEWORKS) {
+        places += g.positions.length;
+        if (FIELD_AXES.has(g.name)) places += FIELD_POSITIONS[framework].length;
+      }
+    }
+    expect(places).toBe(412);
+    expect([LIMIT, RUNS, FLOOR_MS, MAX_BATCH]).toEqual([3, 3, 10, 4096]);
+  });
+});

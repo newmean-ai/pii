@@ -300,10 +300,13 @@ static int starts_word(const uint32_t *cp, size_t a, size_t i) {
   return !(pii_joiner(cp[i - 1]) && i - 1 > a && pii_same_word(cp[i - 2], h));
 }
 // e ends a word: the range end, a code point after it that does not continue the word, or (Hangul) a rest of the word that
-// is particles only. Only pii_max_particle_run + 1 code points are looked at, so the check is bounded.
-static int ends_word(const uint32_t *cp, size_t b, size_t e) {
+// is particles only. Only pii_max_particle_run + 1 code points are looked at, so the check is bounded. An entry of a
+// PERSON, PERSON_L2, EMAIL or PHONE label also ends before an apostrophe and one "s" or "S" that ends the word ("Kim's",
+// "Kim’S"; rule R4 of the span-edge note of issue #5).
+static int ends_word(const uint32_t *cp, size_t b, size_t e, int label) {
   if (e == b || !pii_word_cp(cp[e - 1])) return 1;
   const int h = pii_hangul(cp[e - 1]);
+  if (!h && pii_clitic_label(label) && pii_clitic_at(cp, e, b)) return 1;
   const size_t lim = h ? pii_max_particle_run + 1 : 1;
   size_t x = e;
   while (x < b && x - e < lim) {
@@ -323,14 +326,15 @@ int pii_lists_block(const pii_lists *l, const uint32_t *cp, size_t a, size_t b, 
   if (!l || !l->n_block) return PII_OK;
   pii_cspan *cur = NULL;
   size_t cur_i = 0;  // index of the current region in out (out may move as it grows)
+  const size_t first = out->n;
   for (size_t i = a; i < b; i++) {
     if (!starts_word(cp, a, i)) continue;
     uint32_t node = 0;
     for (size_t k = i; k < b && k - i < MAX_CP; k++) {
       if ((node = child(&l->block, node, fold(cp[k]))) == UINT32_MAX) break;
       const int32_t term = l->block.nodes[node].term;
-      if (term < 0 || !ends_word(cp, b, k + 1)) continue;
-      const pii_cspan m = {i, k + 1, l->block_label[term], PII_SOURCE_BLOCK, i, (uint32_t)(k + 1 - i), l->block_index[term]};
+      if (term < 0 || !ends_word(cp, b, k + 1, l->block_label[term])) continue;
+      const pii_cspan m = {i, k + 1, l->block_label[term], PII_SOURCE_BLOCK, i, (uint32_t)(k + 1 - i), l->block_index[term], 0};
       cur = cur ? (pii_cspan *)out->p + cur_i : NULL;
       if (cur && i < cur->end) {
         if (m.end > cur->end) cur->end = m.end;
@@ -346,6 +350,12 @@ int pii_lists_block(const pii_lists *l, const uint32_t *cp, size_t a, size_t b, 
         cur_i = out->n - 1;
       }
     }
+  }
+  // a region that does not end before a possessive "'s" (one 1.7.2 matched too) keeps its 1.7.2 widening when merged with a
+  // longer span (pii_cspan.keep)
+  for (size_t i = first; i < out->n; i++) {
+    pii_cspan *r = (pii_cspan *)out->p + i;
+    r->keep = !pii_clitic_at(cp, r->end, b);
   }
   return PII_OK;
 }

@@ -149,8 +149,25 @@ describe("generated cases of the readings (readings_cases.jsonl)", () => {
     expect(createHash("sha256").update(lines.join(LF)).digest("hex")).toBe(HEAD.lines);
   });
 
-  it("give what BASE172 gives (the digest of the results)", () => {
-    const out = lines.map((l) => JSON.stringify(run(JSON.parse(l) as Case)));
-    expect(createHash("sha256").update(out.join(LF)).digest("hex")).toBe(HEAD.results_npm);
+  // The cases the span-edge fix of issue #5 (1.7.4) changes, by index (from 0), each with the digest of its result line.
+  // Case 379: the found span '"}' + ZWJ + 'Mar' loses '"}' at its start, and since 1.7.4 the ZWJ goes with the "}" it
+  // joins (rule R3: a cluster at an edge goes whole), so the vault learns "Mar", not ZWJ + "Mar", and the later
+  // ZWJ + "Mary-Jane, x\y" is the known "Mary-Jane, x\y" with the ZWJ before it. The same in Python. The other 1,999
+  // cases give what BASE172 gives: RESULTS_WITHOUT_T6 is the digest of BASE172's result lines without these cases (made
+  // on internal 4d342a3, whose lines for all 2,000 have the digest HEAD.results_npm).
+  const T6_CASES = new Map([[379, "9d6e1fb14a06de50c37e476600dc2efdc72cdd4b9aeb24110e6967df8cbbd54a"]]);
+  const RESULTS_WITHOUT_T6 = "e8747eb242a3d6e15c66ef54cc32e7c02dc3f972855bbab6369f18ecda40daf5";
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+  it("give what BASE172 gives (the digest of the results), but for the cases the span-edge fix changes", () => {
+    const got = lines.map((l) => run(JSON.parse(l) as Case));
+    const out = got.map((g) => JSON.stringify(g));
+    expect(sha(out.filter((_, i) => !T6_CASES.has(i)).join(LF))).toBe(RESULTS_WITHOUT_T6);
+    for (const [i, digest] of T6_CASES) expect([i, sha(out[i])]).toEqual([i, digest]);
+    const [sent, , entries] = got[379][got[379].length - 1] as [string, string[], [string, string, string][]];
+    const learned = entries.map((e) => e[2]);
+    expect(learned).toContain("Mar");
+    expect(learned).not.toContain(String.fromCharCode(0x200d) + "Mar");
+    expect(sent).toContain(String.fromCharCode(0x200d) + "[PERSON_2]");
   }, 300_000);
 });

@@ -7,7 +7,7 @@
 > this call's placeholders back, as the model wrote them, in the answer and in the string arguments of the tools you
 > name. Apache-2.0, free for any use including commercial use.
 
-- 54 languages, 13 labels (11 plus 2 level-2 labels for indirect identifiers)
+- 54 languages, 11 labels plus 2 level-2 labels for indirect identifiers
 - Four model sizes: nano 2.6 MB, small 7.1 MB, medium 11.3 MB (default), large 15.5 MB
 - Published miss rates per label, format and language: https://github.com/newmean-ai/pii/blob/main/docs/results/models-v1.1-public-test.md
 - Miss and over-masking of every model size per language and per label, on the public test and four external datasets:
@@ -33,7 +33,7 @@
 - Presidio: a Python framework that combines recognizers and installs as Python packages or Docker services;
   newmean-pii is one model in four sizes that also runs in a web page and a mobile app. `newmean_pii.presidio` adds it to
   Presidio as a recognizer. Presidio is not in the newmean-pii results table
-- Accuracy, model only, share of PII characters left unmasked by newmean-pii-medium (the default) on external datasets
+- Accuracy (models v1.1, release 1.2.0), model only, share of PII characters left unmasked by newmean-pii-medium (the default) on external datasets
   none of the models was trained on: KDPII 11.5%, OpenPII 6.3%, Nemotron-PII 7.7%, Gretel finance 21.5%. No detector
   finds everything
 
@@ -42,7 +42,7 @@
 - Browser, Node.js: `npm install @newmean-ai/pii`
 - Python 3.9+: `pip install newmean-pii`
 - iOS 15+, macOS 12+: Swift Package Manager, `https://github.com/newmean-ai/pii`
-- Android 7.0+: `implementation("ai.newmean:pii:1.7.3")`
+- Android 7.0+: `implementation("ai.newmean:pii:1.7.4")`
 - Flutter, Dart: `flutter pub add newmean_pii`
 - Rust: `cargo add newmean-pii`
 
@@ -54,6 +54,8 @@
 - [Release notes of 1.7.2](https://github.com/newmean-ai/pii/releases/tag/1.7.2): the vault, the x86-64 AVX2 kernel
 - [Technical report](https://github.com/newmean-ai/pii/blob/main/docs/report/REPORT.md): data, models, evaluation
 - [Results](https://pii.newmean.ai/results/): misses and over-masking by language and label
+- [Mask PII before calling OpenAI in Node.js and TypeScript](https://pii.newmean.ai/guides/mask-pii-openai-nodejs/):
+  mask the prompt with a vault before it reaches OpenAI; `vault.restore()` turns the placeholders back into the values
 - [Demo](https://pii.newmean.ai/): try it in the browser; the demo sends usage measurements, never the text
 
 ## Links

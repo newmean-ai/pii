@@ -8,7 +8,7 @@ import { checkListsId, Lists, publicSpans, type AllowEntry, type BlockEntry } fr
 import { restoreSpans, stripEmoji } from "./emoji.js";
 import { Tokenizer, type WebTokenizerFile } from "./tokenizer.js";
 import type { Label, Span } from "./types.js";
-import { applyVault, applyVaultRanges, canJoinNumber, escapedReadings, joinedToNumber, narrowed, tagFound, tagRanges, valueSpans, vaultReach, vaultTags, type Reading, type ValueRange, type Vault } from "./vault.js";
+import { applyVault, applyVaultRanges, canJoinNumber, escapedReadings, joinedToNumber, narrowed, plainSpans, tagFound, tagRanges, valueSpans, vaultReach, vaultTags, type Reading, type ValueRange, type Vault } from "./vault.js";
 import type { Engine, EngineName } from "./engines/engine.js";
 import type { Ort } from "./engines/onnxruntime.js";
 
@@ -710,7 +710,12 @@ export async function createRedactor(options: RedactorOptions = {}): Promise<Red
     async redact(text, opts) {
       const started = opts?.vault?.generation;
       const found = await detect(text);
-      if (!opts?.vault) return { text: applyRedaction(text, found, opts), spans: found };
+      if (!opts?.vault) {
+        // (rule R1 of the span-edge note: the spans masked, returned and given to `replace` are without what their edges
+        // hold that is not part of the value, as the vault learns them; a SECRET as marked, no timestamp cut)
+        const spans = plainSpans(text, found);
+        return { text: applyRedaction(text, spans, opts), spans };
+      }
       vaultUnchanged(opts.vault, started);
       const out = redactWithVault(text, found, opts.vault, { keep: opts.keep });
       return { text: out.text, spans: out.spans };
@@ -720,7 +725,7 @@ export async function createRedactor(options: RedactorOptions = {}): Promise<Red
       const started = opts?.vault?.generation;
       const found = await detectTable(text, table);
       vaultUnchanged(opts?.vault, started);
-      const spans = opts?.vault ? valueSpans(text, found) : found; // (what the vault learns: as in applyRedaction)
+      const spans = opts?.vault ? valueSpans(text, found) : plainSpans(text, found); // (what the vault learns: as in applyRedaction; R1)
       return { text: applyRedaction(text, spans, opts), spans };
     },
     setSensitivity(value: number) {

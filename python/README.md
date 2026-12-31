@@ -4,11 +4,12 @@ English | [한국어](https://github.com/newmean-ai/pii/blob/main/python/README.
 
 Detect and mask personal information in text **on your own machine**, before it is stored, logged or sent to an LLM. A
 small multilingual token-classification model (54 languages) runs in a C extension; no network after the first
-download, no dependencies. Python package of the npm package [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii):
+download, no dependencies, and no Docker or service to run: it installs with `pip install`. Python package of the npm package [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii):
 same models, same spans. Adapters ([Integrations](#integrations)): the LangChain middleware masks messages before a
 prompt reaches OpenAI, Anthropic or any LLM; the LiteLLM guardrail masks in the proxy; Presidio gets the model's
 detections as a recognizer; and Langfuse masks what it passes to the mask function, before a trace is stored. With a
-vault, the LangChain middleware restores this call's placeholders, as the model wrote them, in the answer.
+vault, masking is reversible: `vault.restore()` turns numbered placeholders such as `[PERSON_1]` back into the values,
+and the LangChain middleware restores this call's placeholders, as the model wrote them, in the answer.
 
 ```bash
 pip install newmean-pii
@@ -39,14 +40,17 @@ into `~/.cache/newmean-pii` and checked against SHA-256 values pinned in this pa
 
 No model finds every piece of personal information. The technical report lists miss and over-masking rates per language
 and dataset; treat the output as a strong first pass, not a guarantee. On newmean-pii-dataset (public test, 54 languages)
-the models miss 1.6% (large) to 2.9% (nano) of PII characters; the full comparison is in the
+the models v1.1 (release 1.2.0) miss 1.6% (large) to 2.9% (nano) of PII characters; the full comparison is in the
 [repository README](https://github.com/newmean-ai/pii#results).
 
 ## Labels
 
 `PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH`, `SECRET`, and two
 level 2 labels for indirect identifiers: `PERSON_L2` (a surname with a title, a nickname, initials) and `URL_L2` (public
-profile or page URLs). Pass `labels=LEVEL1_LABELS` to leave level 2 visible.
+profile or page URLs). Pass `labels=LEVEL1_LABELS` to leave level 2 visible. With `LEVEL1_LABELS`, put the names you
+know on the block list in full (`block=[("Avery Moss", "PERSON")]`, see [Lists](#lists)): level 1 relies on the model's
+reading of level 2, and `labels` does not fold `PERSON_L2` into `PERSON`, so a full name whose surname the model reads
+as `PERSON_L2` (medium and large do so with "Avery Moss") stays visible.
 
 To mask people but keep company and shop names, leave `ORG` out; a shop you know that the model reads as a person (one
 named after its owner) goes on the allow list ([Lists](#lists)):
@@ -104,8 +108,11 @@ fetch_model(size, variant=None, cache_dir=None)  # download and verify ahead of 
   combining sequence is masked whole or kept whole. `source` is `"model"`, `"regex"`, `"model+regex"`, `"table"` or `"block"`.
 - **Emoji**: by default emoji are taken out of the text the model reads, so the model does not read them as PII; offsets still refer to the
   input, and an emoji inside a span splits it in two. `keep_emoji=True` gives the model the text as given (1.0 behaviour).
-- **Whole words**: by default (since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strict_short_names=True` leaves such values alone. `whole_words=False` gives the 1.2 spans.
+- **Whole words**: by default (since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). Since 1.7.4 the widening stops before a possessive "'s" (an apostrophe ' or ’ and one s or S that ends the word) for PERSON, PERSON_L2, EMAIL and PHONE: "Kim's car" → "[PERSON]'s car"; other labels and a value too short to be found again on its own keep it ("McDonald's", "St Mary's", "Al's"). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strict_short_names=True` leaves such values alone. `whole_words=False` gives the 1.2 spans.
+
+- **Span edges** (since 1.7.4): `redact` and `redact_table` mask a span without what its edges hold that is not part of the value, as the vault learns it: white space, sentence punctuation (not the "." that ends an ORG, "Tiffany & Co."), a bracket or quotation mark whose partner is not in the span, a pair of them around the whole value, and the "b'" of a bytes literal. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". The spans returned and the arguments of `replace` are the cleaned ones. A SECRET is masked as marked (a password can end with "!"), a DATE_OF_BIRTH keeps the time of a timestamp, a value of one or two characters keeps its punctuation ("I met Al." → "I met [PERSON]"), and an edge never parts a character from its accents or a CR from its LF. `detect`, `detect_table` and `apply_redaction` without a vault give and take the spans as the model marked them (after whole words). The LangChain `pii_detector` and the Presidio recognizer give the cleaned offsets too (LangChain's strategies and Presidio's anonymizer mask with them), and so do `mask_documents`, the LiteLLM guardrail, the Langfuse mask and `python -m newmean_pii`. `allow` is compared with the span after the stop before "'s": with `allow` ["Kim"], "Kim's" stays as written. The model can mark the "'s" as well (in the sentences we tried, nano did at times, small rarely, medium and large in none): it is then masked with the name, and "Kim" in `allow` does not keep it, though an entry "Kim's" can.
 - **Short values**: with `strict_short_names=True`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large, short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged.
+  These figures were measured for release 1.3.0.
 - **Versions**: `redactor.version` is the model release (1.1.0); `newmean_pii.__version__` and `info()["package_version"]` give the
   package version, for audit records.
 - **`tag` mode** writes the label family: `PERSON_L2` becomes `[PERSON]`, `URL_L2` becomes `[URL]`. `mask` writes one
@@ -119,8 +126,8 @@ fetch_model(size, variant=None, cache_dir=None)  # download and verify ahead of 
       results = list(pool.map(redactor.redact, texts))
   ```
 
-- **Speed**: one thread on Apple M5 Pro, about 6.5 ms for a short text with nano and 10 ms with medium; a 1,000-token text
-  takes 0.22 s (nano) to 0.35 s (medium) (arm64; since 1.5.0). Long texts are split into overlapping 256-token windows.
+- **Speed**: one thread on Apple M5 Pro, about 10 ms for a short text with medium; a 1,062-token text
+  takes 0.35 s (arm64; since 1.5.0). Long texts are split into overlapping 256-token windows.
   x86-64, one thread on an Intel Core i7-8700B (AVX2 and FMA, no AVX-512; a GitHub Actions `macos-15-intel` runner,
   2026-12-09, the 1.7.3 wheel), one text of 2,978 characters (1,264 tokens): 1.23 s with `sse`, 0.61 s with `avx2` and
   0.38 s with `avx2+fma` with nano; 1.70, 0.87 and 0.57 s with medium (`avx2` is the default there; `sse` and `avx2+fma` were set with
@@ -163,8 +170,7 @@ redactor.redact(unicodedata.normalize("NFC", "제주, 박지훈")).text  # '제�
 
 - `block`: every occurrence of an entry that starts and ends on a word boundary is masked with the entry's label (source
   `"block"`), also where the model finds nothing and whatever `labels` enables. A Hangul entry also matches before Korean
-  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly", nor in "Kim's" or "Kim-Lee"
-  (apostrophes and hyphens join words, as in `whole_words`); in scripts written without spaces any occurrence matches. A
+  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly" or "Kim-Lee" (apostrophes and hyphens join words, as in `whole_words`), but an entry of PERSON, PERSON_L2, EMAIL or PHONE also matches before a possessive: "Kim's", "Kim’s", "Kim'S" and "Kim’S" give "[PERSON]'s" (since 1.7.4); in scripts written without spaces any occurrence matches. A
   region with a block match takes the block label and is never allowed.
 - `allow`: a span whose whole text is an entry is not masked; with a label, only spans of that label family (PERSON covers
   PERSON_L2, URL covers URL_L2). The test is on the whole span, so it depends on where the model ends a span: a span
@@ -187,6 +193,42 @@ redactor.redact(unicodedata.normalize("NFC", "제주, 박지훈")).text  # '제�
   holds an entry's text.
 - `info()["lists"]` gives the entry counts after merging duplicates and your `lists_id`, for audit records; nothing derived
   from the entries' text. The lists are freed with the redactor.
+
+**Speaker labels.** A reader of masked meeting notes may still need to follow who said what. Put every form of each
+participant's name that occurs in the notes on the block list, and let `replace` write one number per person:
+
+```python
+from newmean_pii import create_redactor
+
+text = """Lena Birch: I suggest renewing the print order.
+Jon Finch: Good idea. Who will take it on?
+Lena Birch: I will send the renewal form by Thursday.
+Jon Finch: Thanks, Lena. Call me at 555-0100 if it is late.
+"""
+speakers = {"Lena Birch": 1, "Lena": 1, "Jon Finch": 2, "Jon": 2}  # every form that occurs, one number per person
+numbers = {name.lower(): n for name, n in speakers.items()}
+
+
+def label(span, original):
+    n = numbers.get(original.lower())  # block entries ignore ASCII case
+    return f"[Speaker {n}]" if n else f"[{span.label.removesuffix('_L2')}]"  # anything else: the usual tag
+
+
+with create_redactor(block=[(name, "PERSON") for name in speakers]) as redactor:
+    print(redactor.redact(text, replace=label).text)
+# [Speaker 1]: I suggest renewing the print order.
+# [Speaker 2]: Good idea. Who will take it on?
+# [Speaker 1]: I will send the renewal form by Thursday.
+# [Speaker 2]: Thanks, [Speaker 1]. Call me at [PHONE] if it is late.
+```
+
+The output is the same with all four sizes; without the list, nano leaves the first "Lena Birch" and "Jon Finch"
+visible. The numbers hold only as far as the list does: a form left off it keeps the usual tag or stays visible (a
+possessive such as "Lena's" needs no entry of its own since 1.7.4, see `block` above), two people with the same name share a number, and a
+role or an unusual task can still point to a person. A form that is also an ordinary word masks the word too ("Moss" masks "the moss");
+list the full name instead.
+
+Adapted from a field test by Kyle Oliver (Gnomai Advisory).
 
 ## Tables
 
@@ -216,12 +258,12 @@ redactor.redact_table(tsv, "mask", delimiter="\t", vote=False)
 ```
 
 On survey and form exports, table mode misses many names split into first and last name columns. `context="header"` cuts the
-misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements:
+misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements (SDK 1.2):
 [repository README](https://github.com/newmean-ai/pii#tables-csv-tsv).
 
 ## Integrations
 
-Adapters for LangChain, LiteLLM, Microsoft Presidio and Langfuse: mask personal information before a prompt
+Adapters for LangChain, LiteLLM, Presidio and Langfuse: mask personal information before a prompt
 reaches a hosted LLM or before a trace is stored. Every adapter runs the model in your own process, and none of the
 libraries is a dependency of this package (`pip install "newmean-pii[langchain]"`, `"newmean-pii[litellm]"` or
 `"newmean-pii[presidio]"` adds one).
@@ -284,7 +326,12 @@ reappears, in the same text or a later one, also where the model would miss it t
 below). `restorer()` restores a stream, `restore_value` / `hide_value` work on the strings of JSON values (keys and
 numbers stay as they are), `entries()` and `Vault(entries)` keep a vault between requests; with the middleware use
 `to_json()` and `Vault(state)`, which also carry what the model wrote for the answers that were restored (both hold
-the original values). If a vault is cleared while a text is being masked (during `redact`, or while the middleware
+the original values). One example of a place to keep that state on a server, between requests and restarts, is
+Databunker Pro: its guide
+[Tokenize PII before it reaches an LLM](https://docs.databunker.org/pro/howtos/tokenize-llm-prompts) and the example
+code [databunkerpro-llm-poc](https://github.com/securitybunker/databunkerpro-llm-poc) (MIT) store it there through
+`to_json()` and `Vault(state)`. The guide and the code are Databunker's, not part of this package, and we do not
+maintain them. If a vault is cleared while a text is being masked (during `redact`, or while the middleware
 prepares a model call), that call raises `RuntimeError` instead of writing into the emptied vault; an answer that
 arrives after a clear still gets the values of its own call. Several threads can share a vault: masking, `bindings`,
 `restore`, `restore_value` and `hide_value` are each one locked step, and a restorer keeps the values it had when it
@@ -604,7 +651,7 @@ Requests opt in with `"guardrails": ["newmean-pii"]`, or set `default_on: true`.
 (`[PERSON]`, `[PHONE]`; `redact_mode: "mask"` or `"blank"` for the other modes). Masked values are not put back into the
 response, and the miss rates above apply: this lowers what a provider sees, it does not guarantee that nothing gets through.
 
-**Microsoft Presidio**: a recognizer for `presidio-analyzer`, alone or beside Presidio's own recognizers.
+**Presidio**: a recognizer for `presidio-analyzer`, alone or beside Presidio's own recognizers.
 
 ```python
 from presidio_analyzer import AnalyzerEngine
@@ -668,7 +715,7 @@ left out and a final `ids` is read as `id` (`runId`, `run-ids`, `Run ID`, `run.i
 characters. An id or a field name is kept only when nothing is found in it: the pattern layer reads it (but not the
 random hex of a UUID or a hex id, where it finds phone and card numbers by chance) and your `block` list reads it and
 each UUID in it; otherwise the model reads it like any other text. On our development set (measured for 1.7.2),
-the field names masked fell from about 1 in 75 of 1,030 to the four that are also place names (`Georgia`, `Paris`, ...;
+the field names masked fell from 13 (nano) and 14 (medium) of 1,030 to the four that are also place names (`Georgia`, `Paris`, ...;
 nano also `antall_forsøk`), personal values used as keys are still masked 96.3% of the time (96.4% when every key was
 read), and 200 random ids of each shape above are all kept. `ids=False` reads ids as text, and `keys=False` keeps every
 key as it is. With this package's own `Redactor`, the results of the most recent 4,096 keys are remembered for the

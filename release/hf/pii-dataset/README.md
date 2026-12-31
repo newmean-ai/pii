@@ -102,15 +102,15 @@ The newmean metrics, from the masking point of view:
 
 Detectors with a different label set are scored after mapping their labels to these; leak and overmask do not depend on labels.
 
-Results on version 1.1 (against 1.0, the newmean models moved by at most 0.05 points and the other detectors by 0.2–1.6). Model only, no regex layer, single runs on a Colab L4 VM; public detectors with their recommended settings, scored against labels
+Results on version 1.1 (against 1.0, the newmean models moved by at most 0.05 points and the other detectors by 0.1–1.6). Model only, no regex layer, single runs on a Colab L4 VM; public detectors with their recommended settings, scored against labels
 collapsed to their own label set.
 
 | model | size | miss % (leak) | over-masking % | exact F1 |
 |---|---|---|---|---|
-| newmean-pii-large | 15.5 MB | 1.6 | 0.6 | 0.78 |
-| newmean-pii-medium | 11.3 MB | 2.1 | 0.6 | 0.77 |
-| newmean-pii-small | 7.1 MB | 2.7 | 1.2 | 0.68 |
-| newmean-pii-nano | 2.6 MB | 3.3 | 2.1 | 0.59 |
+| newmean-pii-large (models v1.0) | 15.5 MB | 1.6 | 0.6 | 0.78 |
+| newmean-pii-medium (models v1.0) | 11.3 MB | 2.1 | 0.6 | 0.77 |
+| newmean-pii-small (models v1.0) | 7.1 MB | 2.7 | 1.2 | 0.68 |
+| newmean-pii-nano (models v1.0) | 2.6 MB | 3.3 | 2.1 | 0.59 |
 | knowledgator/gliner-pii-edge-v1.0 | 176 MB | 19.6 | 31.9 | 0.09 |
 | openai/privacy-filter | 2.8 GB | 34.6 | 4.4 | 0.25 |
 | Horizon-Labs/pii-redactor-small | 563 MB | 41.0 | 1.1 | 0.37 |
@@ -128,7 +128,7 @@ per-language and per-level numbers and the conditions of the comparison are in t
 ## Versions
 
 - **1.1** (2026-10-31): a scan of every value found ones that could match real people or accounts, and they were replaced in
-  569 rows (3.3%): 479 free-mail e-mail addresses moved to reserved domains (RFC 2606/6761), checksum-valid national ID numbers
+  569 rows (3.3%): 502 free-mail e-mail addresses (479 rows) moved to reserved domains (RFC 2606/6761), checksum-valid national ID numbers
   (76 rows), payment cards (17) and an IBAN (1) had one digit changed so the check fails, and one public figure's name was
   replaced by a fictional name. Labels and span counts are unchanged; offsets follow the new values. The row list is in
   `CHANGES.json` (ids and kinds only).

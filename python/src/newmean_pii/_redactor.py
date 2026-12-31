@@ -18,6 +18,7 @@ from ._vault import (
     escaped_readings,
     joined_to_number,
     narrowed,
+    plain_spans,
     tag_ranges,
     value_spans,
     vault_tags,
@@ -661,7 +662,9 @@ class Redactor:
         if mode not in _MODES:
             raise ValueError(f"unknown mode {mode!r} (tag, mask, blank)")
         if vault is None:
-            spans = self.detect(text)
+            # (rule R1 of the span-edge note: the spans masked, returned and given to replace are without what their edges
+            # hold that is not part of the value, as the vault learns them; a SECRET as marked, no timestamp cut)
+            spans = plain_spans(text, self.detect(text))
             return RedactResult(apply_redaction(text, spans, mode, mask_char, replace), spans)
         started = vault.generation
         out, spans, _tags = redact_with_vault(text, self.detect(text), vault, keep=keep, generation=started)
@@ -690,6 +693,7 @@ class Redactor:
         if vault is not None:
             spans = value_spans(text, spans)  # (what the vault learns: as in apply_redaction)
             return RedactResult(apply_vault(text, spans, vault, generation=started)[0], spans)
+        spans = plain_spans(text, spans)  # (R1)
         return RedactResult(apply_redaction(text, spans, mode, mask_char, replace), spans)
 
     def tokenize(self, text: str) -> List[Token]:

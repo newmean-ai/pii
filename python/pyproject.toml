@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "newmean-pii"
 dynamic = ["version"]
-description = "Mask PII before it reaches your LLM: on-device multilingual PII detection and redaction with small models (newmean-pii-nano/small/medium/large)"
+description = "Mask PII before it reaches your LLM: on-device multilingual PII detection and redaction with small models (newmean-pii-nano/small/medium/large) and reversible placeholders; no dependencies, no Docker or service to run"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "newmean.ai" }]
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["pii", "privacy", "redaction", "anonymization", "ner", "multilingual", "on-device", "langchain", "litellm", "presidio", "langfuse", "llm", "pii-detection", "pii-redaction", "pii-masking", "data-masking", "data-privacy", "llm-privacy", "llm-security", "guardrails"]
+keywords = ["pii", "privacy", "redaction", "anonymization", "ner", "multilingual", "on-device", "langchain", "litellm", "presidio", "langfuse", "llm", "pii-detection", "pii-redaction", "pii-masking", "data-masking", "data-privacy", "llm-privacy", "llm-security", "guardrails", "reversible", "openai", "anthropic"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",

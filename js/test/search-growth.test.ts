@@ -6,7 +6,7 @@
 //   - long values            more and more known values longer than 32 units, each once in the text
 //   - a long value repeated  one long value that repeats itself, written again and again
 //   - leaves of JSON data    the AI SDK middleware on a tool result with more and more leaves, a value in one of eight
-// Timing tests: tool/test-all.sh runs the *growth* files alone; PII_SKIP_TIMING=1 skips them.
+// Timing tests: the private release gate runs the *growth* files alone; PII_SKIP_TIMING=1 skips them.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { piiMiddleware } from "../src/ai-sdk";

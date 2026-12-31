@@ -509,13 +509,15 @@ impl Redactor {
 
     /// The text with every span replaced as `mode` says, and the spans.
     pub fn redact(&self, text: &str, mode: Mode) -> Result<Redacted> {
-        let spans = self.detect(text)?;
+        // (rule R1 of the span-edge note: the spans masked, returned and given to `replace` are without what their edges
+        // hold that is not part of the value, as the vault learns them; a SECRET as marked, no timestamp cut)
+        let spans = crate::vault::plain_spans(text, self.detect(text)?);
         Ok(Redacted { text: apply_redaction(text, &spans, mode), spans })
     }
 
     /// The text with every span replaced by `replace(span, original)`: pseudonyms, hashes, your own tags.
     pub fn redact_with<F: FnMut(&Span, &str) -> String>(&self, text: &str, replace: F) -> Result<Redacted> {
-        let spans = self.detect(text)?;
+        let spans = crate::vault::plain_spans(text, self.detect(text)?); // (R1)
         Ok(Redacted { text: apply_redaction_with(text, &spans, replace), spans })
     }
 
@@ -529,7 +531,7 @@ impl Redactor {
 
     /// [`Redactor::detect_table`] and redaction. The output is still a valid table.
     pub fn redact_table(&self, text: &str, mode: Mode, table: &TableOptions) -> Result<Redacted> {
-        let spans = self.detect_table(text, table)?;
+        let spans = crate::vault::plain_spans(text, self.detect_table(text, table)?); // (R1)
         Ok(Redacted { text: apply_redaction(text, &spans, mode), spans })
     }
 

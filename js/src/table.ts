@@ -2,6 +2,7 @@
 // (native/core/src/api.c, pii_detect_table); parity is checked span for span. Positions are UTF-16 code units (Span
 // offsets), but every length, count and median below is in code points.
 import type { Span } from "./types.js";
+import { cliticStem } from "./edges.js";
 import { KO_PARTICLES, MAX_PARTICLE_RUN, WORD_RANGES } from "./word_tables.js";
 
 export type TableDelimiter = "auto" | "," | "\t" | ";" | "markdown";
@@ -12,8 +13,10 @@ export interface Key {
   len: number;
   index: number;
 }
-/** A span inside the pipeline; block regions carry a key (dropped at the API boundary). */
-export type KSpan = Span & { key?: Key };
+/** A span inside the pipeline; block regions carry a key (dropped at the API boundary). `keep`: the span's end is widened
+ *  over a possessive "'s" as in 1.7.2 whatever its label (rule R2 of the span-edge note: it holds a SECRET span or a
+ *  block region that 1.7.2 matched too, whose coverage overlap resolution keeps). */
+export type KSpan = Span & { key?: Key; keep?: boolean };
 
 /** a's key sorts before b's: start ascending, then length descending, then entry index ascending. */
 export function keyLess(a: Key, b: Key): boolean {
@@ -58,11 +61,15 @@ export function mergeBlocks(spans: KSpan[], blocks: KSpan[]): KSpan[] {
     const w = out[out.length - 1];
     if (w && x.start < w.end) {
       const end = Math.max(w.end, x.end);
-      out[out.length - 1] = blockWins(x, w) ? { ...x, start: w.start, end } : { ...w, end };
+      const keep = guarded(w) || guarded(x);
+      out[out.length - 1] = { ...(blockWins(x, w) ? { ...x, start: w.start, end } : { ...w, end }), ...(keep ? { keep } : {}) };
     } else out.push({ ...x });
   }
   return out;
 }
+
+/** A span whose characters overlap resolution keeps covered as in 1.7.2 (`KSpan.keep`). */
+const guarded = (s: KSpan) => s.label === "SECRET" || !!s.keep;
 
 /** The steps of `detect` after combine: block regions of the whole text merged in, word widening and grapheme snapping, then
  *  the allow filter. */
@@ -490,7 +497,8 @@ function tableSteps(
       const l = cpLength(text, x.start, x.end);
       if (x.source === "table" || l > len) [pick, len] = [x, l];
     }
-    return { start: g[0].start, end, label: pick.label, source: pick.source, ...(pick.key ? { key: pick.key } : {}) };
+    const keep = g.length > 1 && g.some(guarded);
+    return { start: g[0].start, end, label: pick.label, source: pick.source, ...(pick.key ? { key: pick.key } : {}), ...(keep ? { keep } : {}) };
   });
   return { spans: merged, cells };
 }
@@ -565,18 +573,48 @@ export function wordStart(text: string, i: number): number {
   return i;
 }
 
+/** The labels whose span end stops before a possessive "'s" (rules R2 and R4 of the span-edge note). */
+export const CLITIC_LABELS: ReadonlySet<string> = new Set(["PERSON", "PERSON_L2", "EMAIL", "PHONE"]);
+/** Whether text[e, limit) starts with an apostrophe (' or U+2019) and one ASCII "s" or "S" that ends the word (what follows
+ *  is not a word character, nor a joiner and a word character). */
+export function cliticAt(text: string, e: number, limit = text.length): boolean {
+  const q = text.charCodeAt(e);
+  if ((q !== 0x27 && q !== 0x2019) || e + 1 >= limit) return false;
+  const s = text.charCodeAt(e + 1);
+  if (s !== 0x73 && s !== 0x53) return false;
+  if (e + 2 >= limit) return true;
+  const [c, n] = at(text, e + 2);
+  const same = (x: number) => isWordChar(x) && !isHangul(x);
+  return !(same(c) || (isJoiner(c) && e + 2 + n < limit && same(at(text, e + 2 + n)[0])));
+}
+/** Rule R2: what the end of a span may stop at. */
+export interface Clitic {
+  label: string;
+  /** The span's start after its own widening, grapheme snapping and cell clamping. */
+  start: number;
+  /** The end of its cell (table mode), else the text's length. */
+  limit: number;
+  /** `KSpan.keep`: no stop. */
+  keep?: boolean;
+}
+
 /** End of the word that the code point before `i` belongs to; `i` itself when that code point is not a word character, or
- *  when it is Hangul and the rest of the word is particles only (particlesOnly). */
-export function wordEnd(text: string, i: number): number {
+ *  when it is Hangul and the rest of the word is particles only (particlesOnly). `clitic` (rule R2 of the span-edge note):
+ *  the widening of a PERSON, PERSON_L2, EMAIL or PHONE span stops before an apostrophe and one "s" or "S" that ends the
+ *  word, when the value the vault would learn from the stopped span is long enough to be found again (`cliticStem`). */
+export function wordEnd(text: string, i: number, clitic?: Clitic): number {
   if (i <= 0 || !isWordChar(before(text, i)[0])) return i;
   const h = isHangul(before(text, i)[0]);
   const same = (c: number) => isWordChar(c) && isHangul(c) === h;
+  const stop = clitic && !clitic.keep && !h && CLITIC_LABELS.has(clitic.label);
   let e = i;
   while (e < text.length) {
     const [c, n] = at(text, e);
     if (same(c)) e += n;
-    else if (isJoiner(c) && e + n < text.length && same(at(text, e + n)[0])) e += n;
-    else break;
+    else if (isJoiner(c) && e + n < text.length && same(at(text, e + n)[0])) {
+      if (stop && cliticAt(text, e, clitic.limit) && cliticStem(text, clitic.start, Math.min(e, clitic.limit), clitic.label)) break;
+      e += n;
+    } else break;
   }
   return h && e > i && particlesOnly(text.slice(i, e)) ? i : e;
 }
@@ -604,19 +642,22 @@ export function snapGraphemes(text: string, spans: KSpan[], cells?: readonly { s
       const len = cpLength(text, s.start, s.end);
       if (s.end <= s.start) return { span: { ...s }, len };
       const ws = words ? wordStart(text, s.start) : s.start;
-      const we = words ? wordEnd(text, s.end) : s.end;
       const a = segs?.containing(ws);
-      const b = segs?.containing(we - 1);
       let start = a ? a.index : ws;
-      let end = b ? b.index + b.segment.length : we;
+      let cell: { start: number; end: number } | undefined;
       if (cells) {
         while (j < cells.length && cells[j].end <= s.start) j++; // cells are in text order with increasing ends
         const c = cells[j];
         if (c && c.start <= s.start && s.end <= c.end) {
+          cell = c;
           start = Math.max(start, c.start);
-          end = Math.min(end, c.end);
         }
       }
+      // (the end, with the start the span has by now: rule R2 judges the value from that start)
+      const we = words ? wordEnd(text, s.end, { label: s.label, start, limit: cell ? cell.end : text.length, keep: s.keep }) : s.end;
+      const b = segs?.containing(we - 1);
+      let end = b ? b.index + b.segment.length : we;
+      if (cell) end = Math.min(end, cell.end);
       return { span: { ...s, start, end }, len };
     })
     .sort((a, b) => a.span.start - b.span.start);

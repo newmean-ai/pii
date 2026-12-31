@@ -297,6 +297,59 @@ private fun isoStamp(text: String, at: Int): Boolean {
         (text[at + 10] == 'T' || text[at + 10] == 't') && d(11)
 }
 
+/** Whether [c] is in one of the sorted [lo, hi] ranges of the flattened [r]. */
+private fun inPairs(r: IntArray, c: Int): Boolean {
+    var lo = 0
+    var hi = r.size / 2
+    while (lo < hi) {
+        val mid = (lo + hi) / 2
+        if (c > r[2 * mid + 1]) lo = mid + 1 else if (c < r[2 * mid]) hi = mid else return true
+    }
+    return false
+}
+
+/** Grapheme_Cluster_Break Extend, ZWJ or SpacingMark (EdgeTables.kt, Unicode 17.0): joins the character before it. */
+private fun clusterExtend(c: Int): Boolean = inPairs(EDGE_EXTEND, c)
+
+/** The controls among the characters the cleaner peels: no mark joins them (GB4, GB5). */
+private val EDGE_CONTROL = setOf(0x9, 0xA, 0xB, 0xC, 0xD, 0x85, 0x2028, 0x2029)
+
+/** Rule R3 of the span-edge note (issue #5): the end of the cluster at [a]
+ *  (before [b]) when the cleaner may peel it whole (CR LF, or the rest of it Extend, ZWJ or SpacingMark characters none of
+ *  which is a letter), else -1. */
+private fun leftCluster(text: String, a: Int, b: Int): Int {
+    val c = text.codePointAt(a)
+    if (c == 0xD && a + 1 < b && text[a + 1].code == 0xA) return a + 2
+    var e = a + Character.charCount(c)
+    if (c in EDGE_CONTROL) return e
+    while (e < b) {
+        val x = text.codePointAt(e)
+        if (!clusterExtend(x)) break
+        if (x in EDGE_EXTEND_LETTERS) return -1
+        e += Character.charCount(x)
+    }
+    return e
+}
+
+/** The start of the cluster that ends at [b] (after [a]) when the cleaner may peel it whole, else -1; and where the walk
+ *  back over the cluster's marks stopped (the result does not depend on [a] while that place is after [a]). */
+private fun rightCluster(text: String, a: Int, b: Int): Pair<Int, Int> {
+    val back = { i: Int -> if (i - 2 >= a && text[i - 1].isLowSurrogate() && text[i - 2].isHighSurrogate()) i - 2 else i - 1 }
+    var s = back(b)
+    if (text[s].code == 0xA && s - 1 >= a && text[s - 1].code == 0xD) return (s - 1) to (s - 1)
+    var c = text.codePointAt(s)
+    var letter = false
+    while (s > a && clusterExtend(c)) {
+        letter = letter || c in EDGE_EXTEND_LETTERS
+        s = back(s)
+        c = text.codePointAt(s)
+    }
+    if (letter || clusterExtend(c)) return -1 to s
+    if (c in EDGE_CONTROL && s + 1 < b) return -1 to s // a control takes no mark: the cluster at the edge is the marks alone
+    if (s > a && inPairs(EDGE_PREPEND, text.codePointAt(back(s)))) return -1 to s
+    return s to s
+}
+
 /** [start, end) of [text], a span a detector found with [label], without what its edges hold that is not part of the
  *  value: a model can mark "Kim Minsu." at the end of a sentence, an address with the " (" after it, a name with the
  *  quotation marks around it or a bytes literal's "b'", and the vault would learn that as the value. At either edge
@@ -307,9 +360,13 @@ private fun isoStamp(text: String, at: Int): Boolean {
  *  the "b'" of a Python bytes literal at the start. A date of birth that goes on into the time of its ISO timestamp
  *  ("1990-01-02T00") is cut at the date, the edge where the vault finds a known date in a timestamp. A bracket whose
  *  partner is inside stays ("(02) 1234-5678"). null when nothing but white space and punctuation is left; the span
- *  without its white space when what is left is too short to be found again ([longEnough]). One pass over the span (the
- *  bracket partners in an array): time in proportion to its length. The same in every package. */
-internal fun valueEdges(text: String, start: Int, end: Int, label: String = ""): Pair<Int, Int>? {
+ *  without its white space when what is left is too short to be found again ([longEnough]). Every edge is a grapheme
+ *  cluster boundary (R3): a cluster at an edge goes whole or stays whole ("!" with a combining accent before "Alice"
+ *  goes with its accent; CR LF goes as one). [plain] (the plain masking paths, rule R1 of the span-edge note): a SECRET
+ *  span is not cleaned at all (x2) and the timestamp cut is not made (x1). One pass over the span (the bracket partners
+ *  in an array): time in proportion to its length. The same in every package. */
+internal fun valueEdges(text: String, start: Int, end: Int, label: String = "", plain: Boolean = false): Pair<Int, Int>? {
+    if (plain && label == "SECRET") return start to end
     // the partner of each bracket in the span (one pass: a stack for each kind of bracket), and how many of each straight
     // quotation mark the span holds, kept as its edges go
     val partner = IntArray(end - start) { -1 } // (at i - start; -1: none)
@@ -330,62 +387,99 @@ internal fun valueEdges(text: String, start: Int, end: Int, label: String = ""):
     }
     var a = start
     var b = end
-    while (a < b && text[b - 1].code in EDGE_SPACE) b--
-    while (a < b && text[a].code in EDGE_SPACE) a++
+    // (rightCluster kept for one b while its walk stopped after a: a long run of marks at the right edge is walked once,
+    // however many characters the left edge loses, so the time stays in proportion to the span's length)
+    var memoB = -1
+    var memoResult = -1
+    var memoStop = -1
+    val right = {
+        if (memoB != b || memoStop <= a) {
+            val (r, stop) = rightCluster(text, a, b)
+            memoB = b
+            memoResult = r
+            memoStop = stop
+        }
+        memoResult
+    }
+    // (the first character of the cluster at each edge, when that cluster may go whole; -1 when it stays)
+    while (a < b) {
+        val s = right()
+        if (s < 0 || text[s].code !in EDGE_SPACE) break
+        b = s
+    }
+    while (a < b) {
+        val e = leftCluster(text, a, b)
+        if (e < 0 || text[a].code !in EDGE_SPACE) break
+        a = e
+    }
     val ws = a
     val we = b
     while (a < b && label != "SECRET") {
-        val last = text[b - 1].code
-        if (last in EDGE_SPACE || (last in EDGE_STOP && !(last == '.'.code && label == "ORG")) ||
-            last in CLOSER || // a bracket that opens at the end
-            (last in OPENER && partner[b - 1 - start] < a) || // one that closes what the span does not open
-            (last in EDGE_QUOTE && quotes[last] == 1)
+        val s = right()
+        val last = if (s >= 0) text[s].code else -1
+        if (s >= 0 && (last in EDGE_SPACE || (last in EDGE_STOP && !(last == '.'.code && label == "ORG")) ||
+                last in CLOSER || // a bracket that opens at the end
+                (last in OPENER && partner[s - start] < a) || // one that closes what the span does not open
+                (last in EDGE_QUOTE && quotes[last] == 1))
         ) {
             quotes.remove(last)
-            b--
+            b = s
             continue
         }
-        val first = text[a].code
-        if (first in EDGE_SPACE || (first in EDGE_STOP && first != '.'.code) ||
-            first in OPENER || // a bracket that closes at the start
-            (first in CLOSER && partner[a - start] !in 0 until b) || // one that opens what the span does not close
-            (first in EDGE_QUOTE && quotes[first] == 1)
+        val e = leftCluster(text, a, b)
+        val first = if (e >= 0) text[a].code else -1
+        if (e >= 0 && (first in EDGE_SPACE || (first in EDGE_STOP && first != '.'.code) ||
+                first in OPENER || // a bracket that closes at the start
+                (first in CLOSER && partner[a - start] !in 0 until b) || // one that opens what the span does not close
+                (first in EDGE_QUOTE && quotes[first] == 1))
         ) {
             quotes.remove(first)
-            a++
+            a = e
             continue
         }
         // a pair around all the rest
-        if (b - a >= 2 && ((first in CLOSER && partner[a - start] == b - 1) || (first in EDGE_QUOTE && last == first && quotes[first] == 2))) {
+        if (s >= 0 && e >= 0 && e <= s &&
+            ((first in CLOSER && partner[a - start] == s) || (first in EDGE_QUOTE && last == first && quotes[first] == 2))
+        ) {
             quotes.remove(first)
-            a++
-            b--
+            a = e
+            b = s
             continue
         }
-        // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'")
+        // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'"); the "b" is a cluster of its own and
+        // the quotation mark's cluster goes whole
         if (first == 'b'.code && b - a >= 2 && text[a + 1].code in EDGE_QUOTE && (a == 0 || !isWord(text.codePointBefore(a)))) {
-            val q = text[a + 1].code
-            quotes[q]?.let { quotes[q] = it - 1 }
-            a += 2
-            continue
+            val qe = leftCluster(text, a + 1, b)
+            if (qe >= 0) {
+                val q = text[a + 1].code
+                quotes[q]?.let { quotes[q] = it - 1 }
+                a = qe
+                continue
+            }
         }
         break
     }
-    if (label == "DATE_OF_BIRTH" && b - a > 11 && isoStamp(text, a)) b = a + 10
+    if (!plain && label == "DATE_OF_BIRTH" && b - a > 11 && isoStamp(text, a)) b = a + 10
     if (a >= b) return null
     if ((a == ws && b == we) || longEnough(text.substring(a, b))) return a to b
     return ws to we
 }
 
 /** [spans] of [text] with [valueEdges], for the vault to learn; a span with nothing left is left out. A block-list span
- *  (its entry is exact) and a known value's span stay as they are. */
-internal fun valueSpans(text: String, spans: List<PiiSpan>): List<PiiSpan> = spans.mapNotNull { s ->
+ *  (its entry is exact) and a known value's span stay as they are. [plain]: the cleaning of the plain masking paths
+ *  ([plainSpans]). */
+internal fun valueSpans(text: String, spans: List<PiiSpan>, plain: Boolean = false): List<PiiSpan> = spans.mapNotNull { s ->
     if (s.source == PiiSource.BLOCK || s.source == PiiSource.VAULT || s.start < 0 || s.start >= s.end || s.end > text.length) {
         return@mapNotNull s
     }
-    val (a, b) = valueEdges(text, s.start, s.end, s.label) ?: return@mapNotNull null
+    val (a, b) = valueEdges(text, s.start, s.end, s.label, plain) ?: return@mapNotNull null
     if (a == s.start && b == s.end) s else s.copy(start = a, end = b)
 }
+
+/** The spans the plain masking paths mask (rule R1 of the span-edge note): [valueSpans] without the timestamp cut (x1)
+ *  and with a SECRET span as it was marked (x2); a block-list span stays as marked, a span with nothing left is dropped
+ *  and a value too short to be found again keeps its punctuation (the short fallback). */
+internal fun plainSpans(text: String, spans: List<PiiSpan>): List<PiiSpan> = valueSpans(text, spans, plain = true)
 
 /** Whether a UTF-16 unit changes in the vault's reading of a text (full-width ASCII, U+3000, a conjoining Hangul vowel
  *  or final). */

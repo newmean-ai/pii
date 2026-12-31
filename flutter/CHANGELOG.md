@@ -1,10 +1,27 @@
+## 1.7.4
+
+- Models `newmean-pii-<size>` v1.1.0, as in 1.7.3. `redact` and `redactTable` give other text than 1.7.3 by default;
+  compare the output if your app stores or tests it.
+- `redact` and `redactTable` leave what is not part of a value at the edges of a span in the text, as `PiiVault` does:
+  white space, sentence punctuation, a bracket or quotation mark without its partner, a pair of them around the whole
+  value. `He lives at 12 Main St.` gives `He lives at [ADDRESS].` (1.7.3: `He lives at [ADDRESS]`). The spans returned
+  and the arguments of `replace` are the cleaned ones. A SECRET is masked as marked. `detect`, `detectTable` and
+  `applyRedaction` give and take the spans as marked.
+- A possessive `'s` stays in the text after a PERSON, PERSON_L2, EMAIL or PHONE: `Kim's car` gives `[PERSON]'s car`
+  (1.7.3: `[PERSON] car`), and `detect` ends the span before it. A `block` entry of these labels also matches before
+  `'s`. `allow` is compared with the span before `'s`: with `Kim` in `allow`, `Kim's` stays as written. The model can
+  mark the `'s` as well, nano more often than the others: it is then masked with the value, and `Kim` in `allow` does
+  not keep it.
+- `PiiVault` learns `Kim` from `Kim's`. A saved vault that holds `Kim's` still finds it whole, and the next `Kim` gets
+  a number of its own.
+
 ## 1.7.3
 
 - Models `newmean-pii-<size>` v1.1.0, as in 1.7.2. The Dart code and its native core are those of 1.7.2, so
   `detect`, `redact` and `PiiVault` give the same results; only the version string is new (`1.7.3`). The faster
   known-value search of 1.7.3 is in the npm and Python packages.
 - Package metadata: the homepage is https://pii.newmean.ai, and a documentation link names the README.
-- Tests: one helper for the timing tests that double their input (`test/doubling.dart`), with tests of its own that
+- Tests: one helper for the timing tests that double their input, with tests of its own that
   it rejects a cost growing as the square of the input or its 1.7th power and lets a linear one through.
 
 ## 1.7.2

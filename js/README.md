@@ -3,10 +3,12 @@ English | [한국어](README.ko.md)
 # @newmean-ai/pii
 
 Detect and mask personal information in text **inside the browser**, before the text is sent anywhere. A small multilingual
-token-classification model (54 languages) runs in WebAssembly, in the browser and in Node.js. To mask PII before a prompt
-reaches OpenAI, Anthropic or any LLM, wrap the model with the [Vercel AI SDK](#vercel-ai-sdk) or
-[LangChain.js](#langchainjs) middleware; with a [vault](#putting-the-values-back-vault), the middleware restores this
-call's placeholders, as the model wrote them, in the answer.
+token-classification model (54 languages) runs in WebAssembly, in the browser and in Node.js, from JavaScript or
+TypeScript (type definitions included). To mask PII before a prompt reaches OpenAI, Anthropic or any LLM, wrap the model
+with the [Vercel AI SDK](#vercel-ai-sdk) or [LangChain.js](#langchainjs) middleware, or call `redact` yourself. With a
+[vault](#putting-the-values-back-vault), masking is reversible: `vault.restore()` turns numbered placeholders such as
+`[PERSON_1]` back into the values, and the middleware restores this call's placeholders, as the model wrote them, in the
+answer.
 
 ```bash
 npm install @newmean-ai/pii
@@ -39,7 +41,7 @@ Two engines run the same model file and give the same spans; pick one with `engi
 
 | `engine` | runtime download | notes |
 |---|---|---|
-| `"builtin"` (default) | about 13 KB (brotli, JS and WebAssembly together) | this package's own engine for these models; starts faster, and on the phones we measured runs about 1.9× faster on short texts and about 24% faster on long ones (mean of four phones); uses fused multiply-add where the browser supports relaxed SIMD (Chrome, Edge, Firefox) |
+| `"builtin"` (default) | about 13 KB (brotli, JS and WebAssembly together) | this package's own engine for these models; starts faster, and on the phones we measured runs about 1.9× faster on short texts and about 24% faster on long ones (mean of four phones, release 1.0.0); uses fused multiply-add where the browser supports relaxed SIMD (Chrome, Edge, Firefox) |
 | `"onnxruntime"` | onnxruntime-web, about 2.4 MB (brotli) | general ONNX runtime, multi-threading on cross-origin isolated pages |
 
 Each engine is a separate chunk loaded on first use, so an app downloads only the engine it picks.
@@ -49,8 +51,8 @@ and dataset; treat the output as a strong first pass, not a guarantee.
 
 ## Results
 
-On newmean-pii-dataset (public test, 54 languages) the models miss 1.6% (large) to 2.9% (nano) of PII characters; the closest of the eight
-public detectors we compared misses 19.6%. Scores on four external datasets, the full comparison and phone speed are in the
+On newmean-pii-dataset (public test, 54 languages) the models v1.1 (release 1.2.0) miss 1.6% (large) to 2.9% (nano) of PII characters; the closest of the eight
+public detectors we compared (release 1.0.0) misses 19.6%. Scores on four external datasets, the full comparison and phone speed are in the
 [repository README](https://github.com/newmean-ai/pii#results) and the technical report; weekly scores are on the
 [leaderboard](https://huggingface.co/spaces/newmean-ai/pii-leaderboard).
 
@@ -59,7 +61,10 @@ public detectors we compared misses 19.6%. Scores on four external datasets, the
 `PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH`, `SECRET`, and two
 level 2 labels for indirect identifiers: `PERSON_L2` (a surname with a title, a nickname, initials) and `URL_L2` (public
 profile or page URLs). Pass `labels: LEVEL1_LABELS` to leave level 2 visible. Names in `labels` that are not labels are
-ignored by this package (the Python and Kotlin packages raise an error).
+ignored by this package (the Python and Kotlin packages raise an error). With `LEVEL1_LABELS`, put the names you know on
+the block list in full (`block: [{ text: "Avery Moss", label: "PERSON" }]`, see [Lists](#lists)): level 1 relies on the
+model's reading of level 2, and `labels` does not fold `PERSON_L2` into `PERSON`, so a full name whose surname the model
+reads as `PERSON_L2` (medium and large do so with "Avery Moss") stays visible.
 
 To mask people but keep company and shop names, leave `ORG` out; a shop you know that the model reads as a person (one
 named after its owner) goes on the allow list ([Lists](#lists)):
@@ -121,9 +126,11 @@ input, and an emoji inside a span splits it in two. `keepEmoji: true` gives the 
 By default (`wholeWords`, since 1.3.0), a span that starts or ends inside a word is widened to the whole word: "R23" becomes `[ID_NUMBER]`
 instead of `[ID_NUMBER]23`. A word is a run of letters, digits and marks
 joined by apostrophes and hyphens; letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never
-extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. It masks a little more text and nothing less; in table mode it stays inside the cell. `wholeWords: false` gives the 1.2 spans.
+extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). Since 1.7.4 the widening stops before a possessive "'s" (an apostrophe ' or ’ and one s or S that ends the word) for PERSON, PERSON_L2, EMAIL and PHONE: "Kim's car" → "[PERSON]'s car"; other labels and a value too short to be found again on its own keep it ("McDonald's", "St Mary's", "Al's"). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. It masks a little more text and nothing less; in table mode it stays inside the cell. `wholeWords: false` gives the 1.2 spans.
 
-With `strictShortNames: true`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large, short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged.
+**Span edges** (since 1.7.4): `redact` and `redactTable` mask a span without what its edges hold that is not part of the value, as the vault learns it: white space, sentence punctuation (not the "." that ends an ORG, "Tiffany & Co."), a bracket or quotation mark whose partner is not in the span, a pair of them around the whole value, and the "b'" of a bytes literal. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". The spans returned and the arguments of a `replace` callback are the cleaned ones. A SECRET is masked as marked (a password can end with "!"), a DATE_OF_BIRTH keeps the time of a timestamp, a value of one or two characters keeps its punctuation ("I met Al." → "I met [PERSON]"), and an edge never parts a character from its accents or a CR from its LF. `detect`, `detectTable` and `applyRedaction` without a vault give and take the spans as the model marked them (after whole words). `allow` is compared with the span after the stop before "'s": with `allow` ["Kim"], "Kim's" stays as written. The model can mark the "'s" as well (in the sentences we tried, nano did at times, small rarely, medium and large in none): it is then masked with the name, and "Kim" in `allow` does not keep it, though an entry "Kim's" can.
+
+With `strictShortNames: true`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large (measured for release 1.3.0), short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged.
 `info` names what ran, for audit records: the package and model versions and the size and SHA-256 of the two model files.
 `info.verified` is true only when the SHA-256 of both loaded files was computed and matched. It is false with
 `verify: false` (files used unchecked) and where `crypto.subtle` is unavailable, on a page that is not a secure context such
@@ -146,8 +153,7 @@ const { text } = await redactor.redact("제주, 박지훈".normalize("NFC"));
 
 - `block`: every occurrence of an entry that starts and ends on a word boundary is masked with the entry's label (source
   `"block"`), also where the model finds nothing and whatever `labels` enables. A Hangul entry also matches before Korean
-  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly", nor in "Kim's" or "Kim-Lee"
-  (apostrophes and hyphens join words, as in `wholeWords`); in scripts written without spaces any occurrence matches. A
+  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly" or "Kim-Lee" (apostrophes and hyphens join words, as in `wholeWords`), but an entry of PERSON, PERSON_L2, EMAIL or PHONE also matches before a possessive: "Kim's", "Kim’s", "Kim'S" and "Kim’S" give "[PERSON]'s" (since 1.7.4); in scripts written without spaces any occurrence matches. A
   region with a block match takes the block label and is never allowed.
 - `allow`: a span whose whole text is an entry is not masked; with `label`, only spans of that label family (PERSON covers
   PERSON_L2, URL covers URL_L2). The test is on the whole span, so it depends on where the model ends a span: a span
@@ -197,7 +203,7 @@ await redactor.redactTable(tsv, { delimiter: "\t", vote: false }, { mode: "mask"
 ```
 
 On survey and form exports, table mode misses many names split into first and last name columns. `context: "header"` cuts
-the misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements:
+the misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements (SDK 1.2):
 [repository README](https://github.com/newmean-ai/pii#tables-csv-tsv).
 
 ## Vercel AI SDK
@@ -300,7 +306,12 @@ Text in square brackets with a label and a number, such as [PERSON_n], stands fo
   `vault.restore(json, { json: true })` on JSON text.
 - `vault.entries()` and `createVault(entries)` keep a vault between requests. With a middleware use `vault.toJSON()`
   and `createVault(state)`, which also carry what the model wrote for the answers that were restored. Both hold the
-  original values: store them only where the original text may be stored.
+  original values: store them only where the original text may be stored. One example of a place to keep them on a
+  server, between requests and restarts, is Databunker Pro: its guide
+  [Tokenize PII before it reaches an LLM](https://docs.databunker.org/pro/howtos/tokenize-llm-prompts) and the example
+  code [databunkerpro-llm-poc](https://github.com/securitybunker/databunkerpro-llm-poc) (MIT, in Python) store a
+  vault of the Python package there. The guide and the code are Databunker's, not part of this package, and we do
+  not maintain them.
 - `vault.clear()` empties a vault. If it is cleared while a text is being masked (during `redact`, or while the
   middleware prepares a model call), that call fails with an error instead of writing into the emptied vault. An answer
   that arrives after a clear still gets the values of its own call.

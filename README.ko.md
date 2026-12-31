@@ -2,14 +2,17 @@
 
 # @newmean-ai/pii
 
-**OpenAI, Anthropic 등 LLM에 보내기 전에 개인정보를 가립니다.** 텍스트 속 개인정보(이름, 이메일, 전화번호, 주소, 신분증 번호 등)를 **브라우저나 기기 안에서** 찾아 가리므로, 원문이 기기를 떠나지 않습니다. vault를 쓰면 모델 답변과 허용한 도구 호출에 원래 값을 되돌립니다(1.7.2부터).
+**OpenAI, Anthropic 등 LLM에 보내기 전에 개인정보를 가립니다.** 텍스트 속 개인정보(이름, 이메일, 전화번호, 주소, 신분증 번호 등)를 **브라우저나 기기 안에서** 찾아 가리므로, 원문이 기기를 떠나지 않습니다. vault를 쓰면 가리기를 되돌릴 수 있습니다: 값을 `[PERSON_1]` 같은 번호 붙은 자리표시자로 바꾸고, 모델 답변과 허용한 도구 호출에 원래 값을 되돌립니다(1.7.2부터).
 
 - 54개 언어, 11개 레이블과 간접 식별자를 위한 수준 2 레이블 2개(IP 주소는 `ID_NUMBER`로 학습); 패턴 계층(이메일, URL,
   카드·계좌, 전화, 주민등록번호)은 선택이며 기본은 꺼짐
 - 모델 크기 네 가지: **nano 2.6 MB**, **small 7.1 MB**, **medium 11.3 MB**(기본), **large 15.5 MB**
-- WebAssembly로 실행: SDK 자체 내장 엔진(기본, 약 13 KB) 또는 onnxruntime-web
+- JavaScript와 TypeScript(타입 정의 포함), 브라우저와 Node.js에서 WebAssembly로 실행: SDK 자체 내장 엔진(기본, 약
+  13 KB) 또는 onnxruntime-web
 - 상업적 사용을 포함해 어떤 용도로도 무료
-- 같은 모델을 Python, iOS, Android, Flutter에서도 씀([설치](#설치))
+- 같은 모델을 Python(`pip install` 하나로, Docker·띄울 서비스·다른 패키지 없이), iOS, Android, Flutter에서도 씀([설치](#설치))
+- 내 코드에서 OpenAI·Anthropic API(GPT, Claude 모델)나 다른 LLM을 부르기 전에 씀: ChatGPT·Claude 앱에 붙는 플러그인이
+  아니라 라이브러리
 - 통합: Vercel AI SDK, LangChain과 LangChain.js, LiteLLM 프록시, Presidio, Langfuse([자주 묻는 질문](#자주-묻는-질문))
 
 ```bash
@@ -32,8 +35,8 @@ const { text, spans } = await redactor.redact("My email is kim@example.com");
 |---|---|---|
 | 브라우저, Node.js | [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii) | `npm install @newmean-ai/pii` |
 | Python 3.9+ | [`newmean-pii`](https://pypi.org/project/newmean-pii/) | `pip install newmean-pii` |
-| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | `https://github.com/newmean-ai/pii` 추가, `1.7.3`부터 |
-| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.3")` |
+| iOS 15+, macOS 12+ | `NewmeanPII` (Swift Package Manager) | `https://github.com/newmean-ai/pii` 추가, `1.7.4`부터 |
+| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.4")` |
 | Flutter, Dart | [`newmean_pii`](https://pub.dev/packages/newmean_pii) | `flutter pub add newmean_pii` |
 | Rust | [`newmean-pii`](https://crates.io/crates/newmean-pii) | `cargo add newmean-pii` |
 
@@ -82,7 +85,7 @@ create_redactor().redact_table(open("survey.csv", encoding="utf-8").read(), cont
 가리지 않으므로 결과도 올바른 표입니다. 짧은 값으로 된 열에서 모델이 칸의 80% 이상을 이름, 이메일, 전화번호, 사용자 이름으로
 읽으면 그 열 전체를 가립니다(source `"table"`). 머리글 행과 긴 글 열은 이 투표에 들어가지 않습니다. `context: "header"`를 주면
 값이 대부분 서로 다른 열의 칸을 열 제목과 함께(`"<머리글>: <값>"`) 한 번 더 따로 읽어, 이름·성이 나뉜 열의 이름을 찾습니다.
-54개 언어의 설문·양식 내보내기 556개에서 large는 개인정보 글자를 6.2% 대신 1.4%만 놓치고, 개인정보가 없는 칸은 9.6% 대신
+54개 언어의 설문·양식 내보내기 556개에서 large(SDK 1.2)는 개인정보 글자를 6.2% 대신 1.4%만 놓치고, 개인정보가 없는 칸은 9.6% 대신
 12.3%를 가립니다(크기별 수치는 [결과](#결과)). 그런 칸마다 모델을 한 번 더 부릅니다(표 모드의 약 2배 시간). 모든 패키지에
 표 모드가 있습니다(Swift, Kotlin, Dart: `detectTable`, `redactTable`; C: `pii_detect_table`).
 
@@ -133,7 +136,7 @@ Presidio는 저희 결과 표에 없습니다.
 
 ### 얼마나 정확한가요?
 
-어느 모델도 학습에 쓰지 않은 외부 데이터셋 네 개에서 newmean-pii-medium(기본)은 모델만으로 개인정보 문자의 11.5%(KDPII,
+어느 모델도 학습에 쓰지 않은 외부 데이터셋 네 개에서 newmean-pii-medium(기본)은 모델만으로(모델 v1.1, 1.2.0 출시 때 측정) 개인정보 문자의 11.5%(KDPII,
 한국어), 6.3%(OpenPII, 30개 언어), 7.7%(Nemotron-PII, 영어), 21.5%(Gretel finance)를 놓칩니다. 크기·레이블·언어별:
 [결과](#결과), [pii.newmean.ai/results](https://pii.newmean.ai/results/). 모든 것을 찾는 탐지기는 없습니다. 보내는
 것을 줄이는 데 쓰고, 익명성 보장으로 쓰지 마세요.
@@ -142,6 +145,9 @@ Presidio는 저희 결과 표에 없습니다.
 
 `PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH`, `SECRET`과
 간접 식별자용 `PERSON_L2`, `URL_L2`를 54개 언어에서 찾습니다. 채팅, 양식, 이메일, 로그, JSON, 표(CSV, TSV)를 읽습니다.
+수준 1만 가린다면(`LEVEL1_LABELS`) 아는 이름을 block 목록에 전체 이름으로 넣으세요: 수준 1은 모델의 수준 2 판단에 기대고,
+라벨 필터는 `PERSON_L2`를 `PERSON`에 합치지 않아서, 모델이 전체 이름의 성을 `PERSON_L2`로 읽으면 이름 전체가
+보입니다([라벨](js/README.ko.md#라벨)).
 
 ### 상업용 제품에 써도 되나요?
 
@@ -162,7 +168,8 @@ Presidio는 저희 결과 표에 없습니다.
 놓친 게 있나요? 모양이 같은 지어낸 글로 [알려 주세요](https://github.com/newmean-ai/pii/issues/new?template=missed-pii.yml)(이슈는 공개됩니다).
 
 가려지지 않고 남은 PII 문자의 비율(놓침 %, 낮을수록 좋음)이며, 모델만 쓴 결과입니다. 우리 newmean-pii-dataset (공개 테스트)와, 우리 어떤 모델도 학습에
-쓰지 않은 외부 데이터셋 네 개에서 쟀습니다. 과잉 마스킹, 파라미터 수, 속도를 담은 전체 표: [기술 보고서 6절](docs/report/REPORT.ko.md);
+쓰지 않은 외부 데이터셋 네 개에서 쟀습니다. 우리 행은 모델 v1.1을 1.2.0 출시 때 잰 값이고, 다른 행은 1.0.0 출시 때 잰 값입니다.
+과잉 마스킹, 파라미터 수, 속도를 담은 전체 표: [기술 보고서 6절](docs/report/REPORT.ko.md);
 newmean-pii-dataset (공개·비공개 테스트)의 주간 점수: [리더보드](https://huggingface.co/spaces/newmean-ai/pii-leaderboard).
 
 | 모델 | 다운로드 | 공개 테스트(54개 언어) | KDPII(한국어) | OpenPII(30개 언어) | Nemotron-PII(영어) | Gretel 금융 |
@@ -184,7 +191,7 @@ newmean-pii-dataset (공개·비공개 테스트)의 주간 점수: [리더보�
 읽는 법: 우리 모델은 newmean-pii-dataset (공개 테스트)와 같은 설계의 데이터로 학습했고, 다른 탐지기는 이 데이터를 처음 보며 일부는 다른 레이블링
 정책(예: 조직명은 가리지 않음)을 따릅니다. 그래서 그 열은 각 탐지기가 이 마스킹 정책에 얼마나 맞는지를 보여 주고, 더 공정한 비교는
 외부 데이터셋 네 열입니다. \* OpenPII 데이터로 학습했거나(Rampart) 그와 겹치는 데이터로 학습했습니다(KoELECTRA). GLiNER2-PII는
-Gretel에서 라이브러리의 긴 글 모드로 돌렸습니다. 휴대폰(네 대 평균)에서 11.3 MB 모델은 40토큰 메시지에 약 26 ms가 걸립니다.
+Gretel에서 라이브러리의 긴 글 모드로 돌렸습니다. 휴대폰(네 대 평균, 1.0.0 출시 때 측정)에서 11.3 MB 모델은 40토큰 메시지에 약 26 ms가 걸립니다.
 SDK 1.2(배포된 Python 패키지)를 거쳐도 이 표의 우리 모델 수치는 모두 0.04점 안에서 같습니다. SDK가 바꾸는 것은 이모지나 키캡이
 든 텍스트뿐입니다.
 
@@ -231,7 +238,7 @@ medium 30.6%에서 7.8%, small 36.8%에서 9.4%, nano 39.3%에서 11.1%), 설문
 | newmean-pii-small | 20.57% | 0.89% |
 | newmean-pii-nano | 26.33% | 1.00% |
 
-설문·양식 내보내기, 놓침 % / 개인정보가 없는 데이터 칸을 가린 비율 %: Claude Opus 5.5가 쓴 파일 556개(칸 121,272개, 54개
+설문·양식 내보내기(SDK 1.2), 놓침 % / 개인정보가 없는 데이터 칸을 가린 비율 %: Claude Opus 5.5가 쓴 파일 556개(칸 121,272개, 54개
 언어)이며, 우리 학습 데이터는 이 모델로 만들지 않았습니다. SDK 옵션을 정한 뒤에 만들었고 한 번만 채점했습니다.
 
 | 모델 | 파일 전체, 모델만 | 표 모드(기본) | 표 모드 + `context: "header"` | 칸마다 `detect` |
@@ -276,7 +283,7 @@ KDPII 9.61%→9.08%), 조금 더 가립니다(large 과잉 가림: 공개 테스
 
 1.5에서 바뀐 것. SDK 1.5.0이며 모델은 v1.1 그대로이고, 속도만 바뀝니다. arm64(Apple 실리콘, iPhone, 64비트 Android)에서 Python,
 Swift, Android, Flutter 패키지의 네이티브 코어가 행렬 커널의 곱셈과 덧셈을 융합하고 출력 16열씩 계산합니다. npm 패키지의
-relaxed-SIMD 빌드와 같은 방식이며 약 1.5배 빠릅니다(medium, Apple M5 Pro 스레드 1개: 짧은 글 14.9 → 10.2 ms, 1,000토큰
+relaxed-SIMD 빌드와 같은 방식이며 약 1.5배 빠릅니다(medium, Apple M5 Pro 스레드 1개: 짧은 글 14.9 → 10.2 ms, 1,062토큰
 550 → 349 ms). 로짓이 1.4.1과 마지막 비트에서 달라 드물게 구간이 달라질 수 있습니다. 개발용 텍스트 18,692건과 네 크기에서
 74,768개 결과 중 1개가 달랐습니다. arm64의 결과는 이제 npm 패키지의 relaxed-SIMD 빌드(Chrome, Edge, Firefox)와 같고, 바뀐 것이
 없는 x86-64와는 더 이상 비트 단위로 같지 않습니다. 코어를 `PII_NO_FMA`로 빌드하면 1.4의 커널을 씁니다
@@ -284,8 +291,8 @@ relaxed-SIMD 빌드와 같은 방식이며 약 1.5배 빠릅니다(medium, Apple
 
 1.6에서 더한 것. SDK 1.6.0이며 모델은 v1.1 그대로이고, 어댑터만 더했습니다. `detect`와 `redact`의 결과는 1.5.0과 같습니다.
 Python 패키지에 `newmean_pii.langchain`(LangChain 1.0 이상용 탐지기와 바로 쓰는 `PIIMiddleware`), `newmean_pii.litellm`
-(LiteLLM 프록시 안에서 요청이나 응답을 가리는 guardrail, 따로 띄울 서비스 없음), `newmean_pii.presidio`(Microsoft
-Presidio용 recognizer, 모델 하나로 언어마다 하나씩), `newmean_pii.langfuse`(기록용 `mask` 함수)가 생겼고, npm 패키지에
+(LiteLLM 프록시 안에서 요청이나 응답을 가리는 guardrail, 따로 띄울 서비스 없음), `newmean_pii.presidio`(Presidio용
+recognizer, 모델 하나로 언어마다 하나씩), `newmean_pii.langfuse`(기록용 `mask` 함수)가 생겼고, npm 패키지에
 `@newmean-ai/pii/ai-sdk`(Vercel AI SDK language model middleware)와 `@newmean-ai/pii/langchain`(LangChain.js 에이전트
 미들웨어)이 생겼습니다. 이 라이브러리들은 의존성이 아닙니다. Python은 extras `[langchain]`, `[litellm]`, `[presidio]`로
 함께 설치하고, npm 패키지에서 `langchain`은 선택 peer 의존성입니다. 어댑터는 보내거나 저장하는 글을 가리며, 응답에서 값을
@@ -296,7 +303,7 @@ Swift, Android, Flutter 패키지는 버전 번호만 바뀝니다.
 `regexSpans`를 직접 부를 때 처리 시간이 입력 길이의 제곱으로 늘었습니다. "@" 없는 긴 글자열의 글자마다 EMAIL 패턴을 다시
 시도했고, 매치마다 앞선 결과 전체와 비교했기 때문입니다. 밖에서 받은 긴 글을 그대로 넘기는 서비스는 오래 붙잡힐 수
 있었습니다(글자 32,000개에 npm 0.5초, Python 2초, 지금은 Python 약 1 ms, npm 0.05 ms). npm, Python, Swift, Android, Flutter 패키지를 고쳤고,
-Rust crate와 C 코어에는 이 계층이 없습니다. 패키지마다 구조 문자 6개로 만든 7자 이하의 모든 문자열과 무작위 유니코드
+Rust crate와 C 코어에는 이 계층이 없습니다. 패키지마다 구조 문자 6개로 만든 7자 이하(Swift는 6자 이하)의 모든 문자열과 무작위 유니코드
 문자열에서 새 매처를 옛 매처와 대조합니다. @whatisyourname0 (Joonho Lee) 님이 비공개로 제보해 주셨습니다. Python 패키지에서는 LiteLLM
 가드레일이 config.yaml에 적은 `allow`와 `block` 항목도 받습니다. 1.6.0 뒤에 추가한 Rust crate
 [`newmean-pii`](rust/README.ko.md)도 같은 버전을 따릅니다. npm에서는 1.6.2를 쓰세요. npm의 1.6.1은 빌드된 파일 없이 올라가
@@ -333,7 +340,11 @@ content 형식의 도구 결과도 가립니다(1.6은 그대로 두었음). Pyt
 LangChain.js에서 langchain 1.5.1 이상과 `@langchain/core` 1.2.1 이상이 필요합니다(1.6은 1.0 이상). 까닭은 각 패키지 README에
 있습니다. 이 하한과 위에서 말한 트레이스의 id·키 처리는 1.6.1이 약속한 것을 바꾸며, 메인테이너가 승인했습니다. 1.7.2에서는 아는 값이 수천 개인 큰 데이터에 호출마다 몇 초가 걸렸습니다(아는 값 2,000개와 JSON
 행 181 KB에 npm과 Python 모두 약 2초). 1.7.3부터는 호출 전에 vault에 아는 값 2,000개를 넣어 두고 글이나 데이터 1 MiB를
-보낸 호출이 npm에서 길어야 0.79초, Python에서 길어야 1.21초였습니다(vault 일만, 모델 없음, Apple M5 Pro). 자세한
+보낸 호출이 npm에서 길어야 0.79초, Python에서 길어야 1.21초였습니다(vault 일만, 모델 없음, Apple M5 Pro). 직접 재 보려면
+이 저장소를 받아 `node training/scripts/sdk_checks/bench_vault.mjs --only b1`(`js/`에서 `npm ci && npm run build` 뒤) 또는
+`python training/scripts/sdk_checks/bench_vault.py --only b1`(langchain을 설치하고 `python/`에서
+`python setup.py build_ext --inplace`로 확장을 빌드한 뒤)을 실행하세요. 두 스크립트는 합성 값으로 같은 1 MiB 입력 12개를
+만들고, `--describe`가 각 입력의 sha256을 찍으며 두 쪽이 같습니다. 자세한
 것: [js/README.ko.md](js/README.ko.md#값-되돌리기-vault), [python/README.ko.md](python/README.ko.md#통합).
 
 x86-64([이슈 #3](https://github.com/newmean-ai/pii/issues/3)). Python, Swift, Android, Flutter, Rust 패키지의 네이티브
@@ -372,6 +383,19 @@ Python은 langchain-openai가 그 이름으로 보내는 제목을 더는 숨기
 네이티브 패키지 넷은 버전만 바뀝니다. 1.7.3부터 공개 커밋은 기여자의 커밋을 `Co-authored-by` 줄로 밝힙니다
 ([pull request #1](https://github.com/newmean-ai/pii/pull/1)에서 요청). 1.7.2의 두 기여자 @Mramaran 님과
 @kyleoliver-gnomai 님은 위와 1.7.2 출시 노트에 밝혀 두었습니다.
+
+1.7.4에서 바뀐 것. SDK 1.7.4, 모델은 v1.1 그대로입니다. 여섯 패키지 모두에서 **`redact`가 기본으로 돌려주는 글이 바뀝니다**:
+가린 값 옆의 문장 부호와, 이름·이메일 주소·전화번호 뒤의 소유격 's가 이제 대부분 글에 남습니다. "He lives at 12 Main St."는
+"He lives at [ADDRESS]."가 되고, "Kim's car"는 "[PERSON]'s car"가 됩니다. 비밀번호는 표시된 그대로 가리고, 한두 글자 값은 문장
+부호까지 함께 가리며("I met Al."은 "I met [PERSON]"), 다른 라벨과 다시 찾기에 너무 짧은 값은 's까지 함께 가립니다("McDonald's",
+"Al's"). 모델이 's까지 표시한 곳에서도 's가 값과 함께 가려집니다. 가린 글을 저장하거나
+비교하거나 시험하는 앱이라면 올리기 전에 출력을 확인하세요. `allow`는 's 앞의 이름과 비교하므로, `allow`에 "Kim"이 있으면
+"Kim's"도 쓰인 그대로 남습니다(모델이 's까지 표시한 곳은 빼고). 이름, 이메일 주소, 전화번호의 `block` 항목은 's 앞에서도
+맞습니다. 이전 버전이 "Kim's"라는 값으로 저장한 vault는 그 값을 계속 찾고 되돌리며, 그다음에 나오는 's 없는 "Kim"은 새 번호를
+받습니다. 공개 시험([docs/results](docs/results/models-v1.1-public-test.ko.md))에서 1.7.4는 large·medium·nano로 1.7.3과 같은
+구간을 내고, small에서는 17,058행 중 한 행이 바뀌어 small의 우르두어 과잉 가림이 1.41%에서 1.40%로 내려가며, 그 표에 보이는
+숫자는 모두 그대로입니다. 문장 부호와 소유격은 @johnsathya-dev 님이 [이슈 #5](https://github.com/newmean-ai/pii/issues/5)에서
+알려 주셨습니다.
 
 ## 저장소 구성
 

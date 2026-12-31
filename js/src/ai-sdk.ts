@@ -102,8 +102,8 @@ const ADAPTER_STRINGS: ReadonlyMap<string, readonly { paths: string[][]; endpoin
   amazonBedrock: BEDROCK_STRINGS,
 }));
 /** The names of a call's provider options that the call's own adapter reads, by its provider id and the version of the
- *  language-model specification it implements (training/scripts/sdk_checks/http_bodies/provider_ids.mjs lists what each
- *  installed adapter reads): its provider id's first part; OpenAI's adapters "openai" too; @ai-sdk/google
+ *  language-model specification it implements (a check of the private release gate lists what each installed adapter
+ *  reads): its provider id's first part; OpenAI's adapters "openai" too; @ai-sdk/google
  *  ("google.generative-ai") "google"; @ai-sdk/google-vertex ("google.vertex.chat") "google", from v3 "vertex", from v4
  *  "googleVertex"; @ai-sdk/amazon-bedrock ("amazon-bedrock") "bedrock", from v4 "amazonBedrock". */
 function adapterReads(id: string, spec: number): Set<string> {

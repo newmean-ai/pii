@@ -29,6 +29,7 @@
 //! Every file is checked against its published size and SHA-256 before it is loaded.
 #![warn(missing_debug_implementations)]
 
+mod edge_tables;
 mod extract;
 mod ffi;
 mod models;

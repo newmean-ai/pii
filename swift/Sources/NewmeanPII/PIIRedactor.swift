@@ -29,7 +29,7 @@ public final class PIIRedactor: @unchecked Sendable {
   /// Matrix kernel the C core runs ("neon+fma" on arm64; "avx2" or "sse" on x86-64, chosen once per process, "avx2+fma"
   /// with NEWMEAN_PII_KERNEL=avx2+fma).
   public static var buildInfo: String { String(cString: pii_build_info()) }
-  /// Version of this package and its C core ("1.7.3").
+  /// Version of this package and its C core ("1.7.4").
   public static var packageVersion: String { String(cString: pii_version()) }
 
   private let model: OpaquePointer
@@ -162,14 +162,16 @@ public final class PIIRedactor: @unchecked Sendable {
   /// quote or a line break. Runs off the caller's actor.
   public func redactTable(_ text: String, delimiter: PIITableDelimiter = .auto, header: Bool = true, vote: Bool = true,
                           context: PIITableContext = .none, mode: PIIRedactionMode = .tag) async throws -> (text: String, spans: [PIISpan]) {
-    let spans = try await detectTable(text, delimiter: delimiter, header: header, vote: vote, context: context)
+    // (rule R1 of the span-edge note: the spans masked, returned and given to a custom replacement are without what their
+    // edges hold that is not part of the value, as the vault learns them; a SECRET as marked, no timestamp cut)
+    let spans = plainSpans(text, try await detectTable(text, delimiter: delimiter, header: header, vote: vote, context: context))
     return (Self.applyRedaction(to: text, spans: spans, mode: mode), spans)
   }
 
   /// `redactTable`; blocks the calling thread.
   public func redactTable(_ text: String, delimiter: PIITableDelimiter = .auto, header: Bool = true, vote: Bool = true,
                           context: PIITableContext = .none, mode: PIIRedactionMode = .tag) throws -> (text: String, spans: [PIISpan]) {
-    let spans = try detectTable(text, delimiter: delimiter, header: header, vote: vote, context: context)
+    let spans = plainSpans(text, try detectTable(text, delimiter: delimiter, header: header, vote: vote, context: context))  // (R1)
     return (Self.applyRedaction(to: text, spans: spans, mode: mode), spans)
   }
 
@@ -216,13 +218,13 @@ public final class PIIRedactor: @unchecked Sendable {
 
   /// The masked text and the spans (npm `redact`). Runs off the caller's actor.
   public func redact(_ text: String, mode: PIIRedactionMode = .tag) async throws -> (text: String, spans: [PIISpan]) {
-    let spans = try await detect(text)
+    let spans = plainSpans(text, try await detect(text))  // (R1, as redactTable)
     return (Self.applyRedaction(to: text, spans: spans, mode: mode), spans)
   }
 
   /// The masked text and the spans; blocks the calling thread.
   public func redact(_ text: String, mode: PIIRedactionMode = .tag) throws -> (text: String, spans: [PIISpan]) {
-    let spans = try detect(text)
+    let spans = plainSpans(text, try detect(text))  // (R1)
     return (Self.applyRedaction(to: text, spans: spans, mode: mode), spans)
   }
 

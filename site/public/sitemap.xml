@@ -2,4 +2,5 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://pii.newmean.ai/</loc></url>
   <url><loc>https://pii.newmean.ai/results/</loc></url>
+  <url><loc>https://pii.newmean.ai/guides/mask-pii-openai-nodejs/</loc></url>
 </urlset>

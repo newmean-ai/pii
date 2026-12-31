@@ -10,10 +10,10 @@
 //     over LIMIT in that second measurement too (the plan of the doubling helper, doubling.ts, that the other doubling
 //     tests of this package use).
 // A batch keeps a path's growth: n squared that starts far under the floor still doubles to four times
-// (growth-floor-growth.test.ts plants it).
+// (a test kept on the private branch plants it).
 // Each line ("growth | ...", with "| second" when a second measurement was taken) is also appended to the file
 // PII_DOUBLING_LOG names, as doubling.ts does: the test runner's report does not hold what a passing test prints, and
-// tool/test-all.sh's timing phase keeps the file, so a G record counts the second measurements.
+// the timing phase of the private release gate keeps the file, so a G record counts the second measurements.
 // Segments (KT18 of the 1.7.3 release standard): a place whose doubling pays a step at a memory limit of npm's search
 // (MEMO_CHARS, 65,536 characters: a longer text leaves find's memo when a shorter one is read after it, and is searched
 // again later in the call) is timed in segments that each lie on one side of the limit (measureSegments). Each segment
@@ -27,7 +27,7 @@ import { appendFileSync } from "node:fs";
 export const LIMIT = 3;
 export const FLOOR_MS = 10;
 export const RUNS = 3;
-const MAX_BATCH = 4096;
+export const MAX_BATCH = 4096;
 
 /** One call, ready to run (its vault and middleware made). */
 export type Run = () => Promise<unknown>;

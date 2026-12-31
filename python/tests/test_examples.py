@@ -1,5 +1,6 @@
 # The examples in examples/ (agent_tool_results.py, mask_pdf.py) and mask_documents, run with the nano model and a
-# scripted chat model instead of a hosted one. Skips without langchain / pypdf / the local model copies.
+# scripted chat model instead of a hosted one, and the guide's speaker-label example as written in README.md and
+# README.ko.md. Skips without langchain / pypdf / the local model copies.
 import importlib.util
 import json
 import re
@@ -7,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from conftest import SIZES, has_model, model_dir
+
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
+GUIDES = {"README.md": "**Speaker labels.**", "README.ko.md": "**화자 라벨.**"}
 
 
 def load(name):
@@ -112,3 +116,59 @@ def test_mask_pdf_example(nano, tmp_path):
     path.write_bytes(_pdf("Contact: kim@example.com or 010-1234-5678"))
     pages = ex.masked_pages(str(path), nano)
     assert len(pages) == 1 and "kim@example.com" not in pages[0] and "[EMAIL]" in pages[0]
+
+
+ALL_SIZES = ["nano", "small", "medium", "large"]
+
+
+def _variant(size):
+    """The default variant of create_redactor: q4e for large and medium, q4 for small and nano."""
+    variant = "q4e" if size in ("medium", "large") else "q4"
+    if SIZES and size not in SIZES:
+        pytest.skip(f"PII_SIZES leaves out {size}")
+    if not has_model(size, variant):
+        pytest.skip(f"no {size} {variant} model copy")
+    return variant
+
+
+def _guide_example(name):
+    """The first python block after the guide's speaker-label paragraph, and the output its comments give."""
+    path = EXAMPLES.parent / name
+    if not path.is_file():
+        pytest.skip(f"{name} is not next to the tests")
+    doc = path.read_text(encoding="utf-8")
+    fence = "```python\n"
+    code = doc[doc.index(fence, doc.index(GUIDES[name])) + len(fence) :]
+    code = code[: code.index("```")]
+    after_print = code[code.index("    print(") :].split("\n")[1:]
+    return code, [line[2:] for line in after_print if line.startswith("# ")]
+
+
+@pytest.mark.parametrize("guide", sorted(GUIDES))
+@pytest.mark.parametrize("size", ALL_SIZES)
+def test_speaker_label_example(guide, size, monkeypatch, capsys):
+    """Python guide, Lists, "Speaker labels" (adapted from a field test by Kyle Oliver, Gnomai Advisory): the code runs
+    as written and prints the output its comments give, with every size."""
+    import newmean_pii
+
+    variant = _variant(size)
+    real = newmean_pii.create_redactor
+    monkeypatch.setattr(newmean_pii, "create_redactor",
+                        lambda *a, **kw: real(size, variant, *a, model_dir=model_dir(size), **kw))
+    code, expected = _guide_example(guide)
+    assert len(expected) == 4 and expected[0].startswith("[Speaker 1]: ")
+    exec(compile(code, guide, "exec"), {"__name__": "guide_example"})
+    # the text ends with a line break and print adds one
+    assert capsys.readouterr().out == "\n".join(expected) + "\n\n"
+
+
+@pytest.mark.parametrize("size", ALL_SIZES)
+def test_level1_labels_with_the_full_name_on_the_block_list(size):
+    """README, Labels: with LEVEL1_LABELS, a name on the block list in full is masked at every size, also where the
+    model reads its surname as PERSON_L2 (medium and large, "Avery Moss"); the ordinary word stays."""
+    from newmean_pii import LEVEL1_LABELS, create_redactor
+
+    text = "Avery Moss will take the notes. Keep the moss off the north path."
+    with create_redactor(size, _variant(size), model_dir=model_dir(size), labels=LEVEL1_LABELS,
+                         block=[("Avery Moss", "PERSON")]) as redactor:
+        assert redactor.redact(text).text == "[PERSON] will take the notes. Keep the moss off the north path."

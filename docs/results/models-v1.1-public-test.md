@@ -10,8 +10,11 @@ step. Our models were trained on data of the same design, so these numbers are l
 
 - **Miss %**: share of PII characters (not spaces) left unmasked, any label counting as masked. **Over-masking %**: share of
   non-PII characters masked. Cells with two numbers are miss / over-masking.
-- Measured 2026-11-03 for large, medium and small (the 1.3 release run) and 2026-11-24 for nano; SDK 1.4 to 1.7 give the
-  same spans with default settings, and a medium run on 2026-11-24 matched the 1.3 run in every cell. Single runs.
+- Measured 2026-11-03 for large, medium and small (the 1.3 release run) and 2026-11-24 for nano; SDK 1.4 to 1.7.3 give
+  the same spans with default settings, and a medium run on 2026-11-24 matched the 1.3 run in every cell. SDK 1.7.4
+  gives the same spans for large, medium and nano; for small, one row of 17,058 changes (a name
+  before "'s" now ends before the apostrophe), which lowers small's Urdu over-masking from 1.41% to 1.40%, shown as 1.4
+  before and after. Single runs.
 - Rows per language: 305 to 320; per format: 529 to 1,767. Differences under about one point between languages or formats
   are within what a few rows change.
 - Model only, with counts, over-masking per label and the four external datasets by language and label:

@@ -81,7 +81,7 @@ pii_model_free(m);
   its reason to `err`. Since 1.4.0 an allocation failure that would change the result (word widening, block matching)
   returns `PII_ERR_NOMEM`; 1.3 skipped the word widening and returned fewer masked characters. Truncated or corrupted model and tokenizer files fail with a message, never crash. Returned arrays
   are owned by the caller and freed with `pii_spans_free` / `pii_tokens_free` (not `free`, which may belong to another C
-  runtime on Windows). Texts up to `INT32_MAX` bytes; working memory is about 20 bytes per input byte plus one window.
+  runtime on Windows). Texts up to `INT32_MAX` bytes; working memory grows with the text, plus one window (at release 1.7.3 the peak memory of the test CLI's process, its own copies of the text included, rose by 53 to 54 bytes per input byte on 1 to 4 MB of text).
 - **Options** follow the npm package: `sensitivity` (the O logit gets `-sensitivity`; NaN or infinite is `PII_ERR_ARG` since
   1.4.1), `labels` (bit set; default all 13).
   `extra` takes spans from a wrapper's pattern layer and merges them exactly like the npm `combine` (the model's label
@@ -89,13 +89,14 @@ pii_model_free(m);
   stay in each language. `keep_emoji` (default 0) takes emoji out of the text the model reads, so the model does not read them as PII;
   spans keep the input's offsets, an emoji inside a span splits it, and a keycap is read as its bare character (a span over
   it covers the whole keycap). 1 gives the model the text as given (1.0 behaviour). `whole_words` (default 1 since 1.3.0; 0 gives the 1.2 spans): a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span
-  (table mode: inside the cell), and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strict_short_names` leaves such values alone. The word table `src/word_tables.h` and `js/src/word_tables.ts` are
+  (table mode: inside the cell), and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). Since 1.7.4 the widening stops before a possessive "'s" (an apostrophe ' or ’ and one s or S that ends the word) for PERSON, PERSON_L2, EMAIL and PHONE: "Kim's car" → "[PERSON]'s car"; other labels and a value too short to be found again on its own keep it ("McDonald's", "St Mary's", "Al's"). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strict_short_names` leaves such values alone. The word table `src/word_tables.h` and `js/src/word_tables.ts` are
   written by `node scripts/gen_words.mjs` (pinned Unicode 17.0 data), so both packages use the same characters. `strict_short_names` (default 0): with 1, a
   text the model reads as at most 8 tokens (a survey answer, a table cell) gets -3 on the PERSON and PERSON_L2 logits, so
-  「경기」, 「남성」, 「네이버」 are left alone and 「김민지」 is still found (large: short PII-free survey items masked 7.9% →
+  「경기」, 「남성」, 「네이버」 are left alone and 「김민지」 is still found (large, measured for release 1.3.0: short PII-free survey items masked 7.9% →
   4.3%, lone names found 98.9% → 96.5%); longer texts are unchanged.
+- **Span edges** (since 1.7.4): `pii_detect` and `pii_detect_table` give the spans as the model marked them, after whole words; the packages' `redact` and `redactTable` then leave out what the edges hold that is not part of the value (white space, sentence punctuation, unpaired brackets and quotation marks: "12 Main St." → "[ADDRESS]."), as their vaults do. The allow list is compared with the span after the stop before "'s".
 - **User lists** (1.4.0, `pii_options.lists`, the npm options `allow` and `block`): `block` entries are masked wherever they
-  start and end on a word boundary (the `whole_words` rules; a Hangul entry also matches before Korean particles), with the
+  start and end on a word boundary (the `whole_words` rules; a Hangul entry also matches before Korean particles, and since 1.7.4 an entry of PERSON, PERSON_L2, EMAIL or PHONE also before a possessive: "Kim's", "Kim’s", "Kim'S" and "Kim’S"), with the
   entry's label and source `PII_SOURCE_BLOCK`, also where the model finds nothing and whatever `labels` enables; a region
   with a block match takes the block label. A span whose whole text is an `allow` entry of its label family is dropped
   (table mode: also before the column vote). ASCII letters are compared case-insensitively, nothing else is normalized:
@@ -121,7 +122,7 @@ pii_model_free(m);
   non-empty data cell of a column whose non-empty values are at least 80% distinct on its own as "<header>: <value>" and adds
   those spans: fewer misses on name, contact and ID columns, more PII-free cells masked, one more model call per such cell.
 - **Threads**: a `pii_model` and a `pii_lists` are immutable after creation. Any number of threads may call `pii_detect` /
-  `pii_detect_table` / `pii_tokenize` on one model (and one lists handle) at once; each call allocates its own scratch memory (about 4.5 MB for a full 256-token window, less for short texts).
+  `pii_detect_table` / `pii_tokenize` on one model (and one lists handle) at once; each call allocates its own scratch memory (about 4.5 MB for a full 256-token window, measured for release 1.0.0; less for short texts).
   The first call that needs the matrix kernel, including `pii_build_info()`, fixes the kernel for the process (x86-64,
   see [Kernel](#build)).
 - `pii_tokenize` returns token ids and offsets (without `<s>` and `</s>`); `pii_model_get_info` the model shape;
@@ -191,37 +192,36 @@ they are absent. `PII_SIZES=nano,medium` limits the sizes. `fuzz` runs only when
 | asan | selftest, 600 tokenizer rows, offsets, 60 nano rows and 3 threads under ASan + UBSan | clean |
 | fuzz | `pii_cli fuzz`: N truncated or bit-flipped model files, N / 2 mutated tokenizer files, 2N random byte strings (ASan + UBSan when built) | load or fail with a message; spans inside the input |
 
-Results on Apple M5 Pro (macOS, Apple clang 21, default build), 2026-10-31:
+Results at release 1.7.3 on Apple M5 Pro (macOS, Apple clang 21, default build), 2026-12-17:
 
 | Test | Result |
 |---|---|
 | pins | 12/12 files (4 sizes × q4, q4e, tokenizer) |
 | selftest | passed (default build and ASan + UBSan) |
-| tokenizer | ids 3,273/3,273, offsets 3,273/3,273 |
-| predict large q4e, large q4, medium q4e, medium q4, small q4, small q4e, nano q4e, medium q4e bias −0.5 | 412/412 each (100%) |
-| predict nano q4, nano q4 bias 1 | 410/412 each (99.51%) |
-| js (nano q4, nano q4 bias 1, medium q4e, medium q4e bias −0.5) | 412/412 each: the default arm64 build (`neon+fma`) against the relaxed-SIMD build, and the `NOFMA=1` build against the SIMD128 build |
-| threads | nano and medium, 203 texts × 4 threads: 0 differences; 153 texts × 8 threads (medium q4e, nano q4 at sensitivity 0.5): 0 differences |
+| tokenizer | ids 3,273/3,273; offsets 3,273/3,273 against the npm package, 3,272/3,273 against Hugging Face |
+| predict large q4e, medium q4e bias −0.5 | 412/412 each (100%) |
+| predict large q4, medium q4e, medium q4, small q4, small q4e | 411/412 each (99.76%) |
+| predict nano q4 | 410/412 (99.51%) |
+| predict nano q4e | 409/412 (99.27%) |
+| predict nano q4 bias 1 | 408/412 (99.03%) |
+| js (all ten runs of predict) | 412/412 each: the default arm64 build (`neon+fma`) against the relaxed-SIMD build |
+| threads | nano q4 and medium q4e, 203 texts × 4 threads: 0 differences; 153 texts × 8 threads: 0 differences |
 | asan | no reports |
 | offsets | 24 hard texts (up to 13,996 tokens): every UTF-8, code point and UTF-16 offset equal to Python's |
-| fuzz (ASan + UBSan) | nano q4 and q4e: 800 mutated model files and 550 tokenizer files, each loads or fails with a message; 1,800 random byte strings, spans and tokens inside the input; no reports. No leaks (`leaks --atExit`, 900 more mutated files) |
-| logits | 13 windows × nano q4, medium q4e, large q4 (30,294 logits each): default build bit-identical to the wasm SIMD128 build, `FMA=1` bit-identical to the wasm relaxed-SIMD build (Node, arm64) |
-| other builds | GCC 16 (NEON and `-DPII_SCALAR`) give byte-identical output to Apple clang on all 412 nano q4 rows; x86-64 (`-target x86_64-apple-macos12`, with and without `-mfma -DPII_FMA`) compiles without warnings, not run |
-| x86-64 kernels (2026-11-25) | compiled, not run here: Apple clang 21, LLVM 23 and GCC 16 with `-Werror` in every flag set; AVX2 and FMA instructions only in the 8-wide kernels, no fused multiply-add in `avx2`. Run on x86-64 GitHub Actions runners by the kernel gates of `python-wheels.yml`: logits digests equal to those of the code before the change, `avx2` about 1.8 to 2.3 times as fast as `sse` |
+| fuzz (ASan + UBSan) | nano q4 and nano q4e, each: 800 mutated model files and 400 tokenizer files, each loads or fails with a message; 1,600 random byte strings, spans and tokens inside the input; no reports. No leaks (`leaks --atExit`, nano q4: 600 more model files, 300 tokenizer files and 1,200 byte strings) |
+| other builds (release 1.0.0, 2026-10-31) | GCC 16 (NEON and `-DPII_SCALAR`) give byte-identical output to Apple clang on all 412 nano q4 rows; x86-64 (`-target x86_64-apple-macos12`, with and without `-mfma -DPII_FMA`) compiles without warnings, not run |
+| x86-64 kernels (release 1.7.2, 2026-11-25) | compiled, not run here: Apple clang 21, LLVM 23 and GCC 16 with `-Werror` in every flag set; AVX2 and FMA instructions only in the 8-wide kernels, no fused multiply-add in `avx2`. Run on x86-64 GitHub Actions runners by the kernel gates of `python-wheels.yml`: logits digests equal to those of the code before the change, `avx2` about 1.8 to 2.3 times as fast as `sse` |
 
-Rows that differ from the Python evaluator differ in the npm package as well: there the evaluator reports two
-overlapping spans with different labels (for example `20-21:ADDRESS 20-22:ORG`), and `detect()` merges overlapping spans
-into one region (`combine`), as both packages do.
+Rows that differ from the Python evaluator differ in the npm package as well: in each of them a span of the evaluator
+starts or ends inside a grapheme cluster (in Bengali, in Telugu, or in the script of Hindi and Marathi), and `detect()`
+widens the span to the whole cluster, as both packages do.
 
-Speed, one thread on Apple M5 Pro, default build (`neon+fma`, `--bench`; the plain kernel, `make NOFMA=1`, in brackets;
-the faster of two runs, with other programs running on the machine):
+Speed at release 1.5.0, one thread on Apple M5 Pro, default build (`neon+fma`, `--bench`; the plain kernel,
+`make NOFMA=1`, in brackets; the faster of two runs, with other programs running on the machine):
 
-| Model | Short text (≤ 64 tokens, 36 on average) | Fixture text (131 tokens on average) | 1,062-token text |
+| Model | Short text (≤ 64 tokens) | Fixture text | 1,062-token text |
 |---|---|---|---|
-| nano q4 | 6.5 ms (9.6 ms) | 24.5 ms (38.1 ms) | 216 ms (352 ms) |
-| small q4 | 6.4 ms (9.6 ms) | 24.7 ms (38.1 ms) | 223 ms (347 ms) |
 | medium q4e (default) | 10.2 ms (14.4 ms) | 38.9 ms (57.7 ms) | 349 ms (523 ms) |
-| large q4e | 10.0 ms (14.3 ms) | 38.2 ms (56.8 ms) | 346 ms (521 ms) |
 
 Before 1.5.0 every build used the plain kernel with 8-column tiles (medium: 14.9 / 59.7 / 550 ms).
 
@@ -237,7 +237,7 @@ The tokenizer and `combine` follow the npm package where it differs from Hugging
 
 - When the normalizer replaces a grapheme (for example `e` + U+0301 → `é`), every new character is aligned to the whole
   grapheme, as `tokenizer.ts` does; Hugging Face aligns each to one original character (`NormalizedString::transform`).
-  Token offsets therefore equal the npm package's on all 3,273 rows and Hugging Face's on 3,272 (`e\u0301cole`: `[0, 2]`
+  Token offsets therefore equal the npm package's on all 3,273 rows and Hugging Face's on 3,272 at release 1.7.3 (`e\u0301cole`: `[0, 2]`
   rather than `[0, 1]`). A span never ends between a letter and a combining mark the normalizer merged with it.
 - Where overlapping model spans are merged into one region, the longest span gives the label, its length counted in
   UTF-16 units as `redactor.ts` does (an emoji counts 2).

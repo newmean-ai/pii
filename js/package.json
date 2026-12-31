@@ -1,7 +1,7 @@
 {
   "name": "@newmean-ai/pii",
-  "version": "1.7.3",
-  "description": "Mask PII before it reaches your LLM: on-device multilingual PII detection and redaction in the browser and Node (54 languages, 2.6-15.5 MB models)",
+  "version": "1.7.4",
+  "description": "Mask PII before it reaches your LLM: on-device multilingual PII detection and redaction for JavaScript and TypeScript, in the browser and Node.js, with reversible placeholders (54 languages, 2.6-15.5 MB models)",
   "license": "Apache-2.0",
   "author": "newmean.ai",
   "homepage": "https://pii.newmean.ai",
@@ -36,7 +36,13 @@
     "pii-masking",
     "data-masking",
     "llm-security",
-    "guardrails"
+    "guardrails",
+    "typescript",
+    "javascript",
+    "nodejs",
+    "reversible",
+    "openai",
+    "anthropic"
   ],
   "type": "module",
   "main": "./dist/index.js",
@@ -92,7 +98,7 @@
     "esbuild": "0.28.2",
     "langchain": "^1.6.6",
     "typescript": "6.0.3",
-    "vite": "8.3.4",
+    "vite": "8.3.8",
     "vitest": "5.0.3"
   }
 }

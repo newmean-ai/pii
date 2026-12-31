@@ -1,6 +1,6 @@
 // User lists (options allow, block and listsId, added in 1.4.0): validation, compared forms, block matching and the allow
 // test. Same rules as the C core (native/core/src/lists.c); user-facing rules in js/README.md (Lists).
-import { isHangul, isWordChar, keyLess, particlesOnly, type Key, type KSpan, type UserLists } from "./table.js";
+import { CLITIC_LABELS, cliticAt, isHangul, isWordChar, keyLess, particlesOnly, type Key, type KSpan, type UserLists } from "./table.js";
 import { MAX_PARTICLE_RUN } from "./word_tables.js";
 import type { Label, Span } from "./types.js";
 
@@ -146,7 +146,10 @@ export class Lists implements UserLists {
   }
 
   /** Block regions of text[start, end) (UTF-16 offsets): every match that starts and ends on a word boundary of the range,
-   *  overlapping ones unioned, each region with the label and key of its smallest key. In start order. */
+   *  overlapping ones unioned, each region with the label and key of its smallest key. In start order. An entry of a
+   *  PERSON, PERSON_L2, EMAIL or PHONE label also ends on a word boundary before an apostrophe and one "s" or "S" that
+   *  ends the word ("Kim's", "Kim’S"; rule R4 of the span-edge note). A region that does not end there keeps its 1.7.2
+   *  widening when merged with a longer span (`KSpan.keep`). */
   blocks(text: string, start: number, end: number): KSpan[] {
     const out: KSpan[] = [];
     if (!this.blockCount || end <= start) return out;
@@ -168,8 +171,9 @@ export class Lists implements UserLists {
       if (sameWord(cp[i - 1], h)) return false;
       return !(isJoiner(cp[i - 1]) && i >= 2 && sameWord(cp[i - 2], h));
     };
-    const endsWord = (e: number) => {
+    const endsWord = (e: number, label: string) => {
       if (e === n || !isWordChar(cp[e - 1])) return true;
+      if (CLITIC_LABELS.has(label) && !isHangul(cp[e - 1]) && cliticAt(text, u16[e], end)) return true;
       const h = isHangul(cp[e - 1]);
       const lim = h ? MAX_PARTICLE_RUN + 1 : 1; // enough to tell a particle run
       let x = e;
@@ -182,15 +186,17 @@ export class Lists implements UserLists {
       let node: TrieNode | undefined = this.root;
       for (let k = i; k < n && k - i < MAX_CP; k++) {
         if (!(node = node.next.get(fold(cp[k])))) break;
-        if (node.term < 0 || !endsWord(k + 1)) continue;
-        const key: Key = { start: u16[i], len: k + 1 - i, index: this.blockIndex[node.term] };
+        if (node.term < 0) continue;
         const label = this.blockLabel[node.term];
+        if (!endsWord(k + 1, label)) continue;
+        const key: Key = { start: u16[i], len: k + 1 - i, index: this.blockIndex[node.term] };
         if (cur && u16[i] < cur.end) {
           if (u16[k + 1] > cur.end) cur.end = u16[k + 1];
           if (keyLess(key, cur.key!)) [cur.label, cur.key] = [label, key];
         } else out.push((cur = { start: u16[i], end: u16[k + 1], label, source: "block", key }));
       }
     }
+    for (const r of out) if (!cliticAt(text, r.end, end)) r.keep = true;
     return out;
   }
 }

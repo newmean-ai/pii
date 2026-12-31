@@ -43,6 +43,7 @@ from ._vault import (
     json_document,
     json_escapes_view,
     plain_number,
+    plain_spans,
     json_string_values,
     json_tokens,
     quote_numbers,
@@ -80,9 +81,11 @@ def pii_detector(redactor: Optional[Redactor] = None, *, labels: Optional[Iterab
     def detect(text: str) -> List[Dict[str, Any]]:
         if not text:
             return []
+        # (LangChain's strategies mask with these offsets: cleaned once as plain redact cleans them, rule R1 of the
+        # span-edge note)
         return [
             {"type": s.label.lower(), "value": text[s.start : s.end], "start": s.start, "end": s.end}
-            for s in get().detect(text)
+            for s in plain_spans(text, get().detect(text))
             if wanted is None or s.label in wanted
         ]
 
@@ -1054,8 +1057,8 @@ _SETTINGS_FIELDS = frozenset((
     "reasoning", "reasoning_effort", "response_format", "safety_identifier", "seed", "service_tier", "stop", "store",
     "stream", "stream_options", "temperature", "text", "tools", "top_logprobs", "top_p", "truncation", "user",
     "verbosity", "web_search_options", "extra_query", "timeout",
-    # (since 1.7.3, TR6: fields of openai 3.59.0 that the list did not have; provider_settings.py reads the installed
-    # clients' fields and fails when one is missing here)
+    # (since 1.7.3, TR6: fields of openai 3.59.0 that the list did not have; a check of the private release gate reads
+    # the installed clients' fields and fails when one is missing here)
     "logit_bias", "moderation", "prompt_cache_options", "tool_choice", "access_programs", "background_options",
     "conversation", "image", "max_tool_calls", "previous_response_id",
     # Anthropic

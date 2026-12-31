@@ -10,7 +10,7 @@ not searched just before (nine texts in turn), so that a memo of the last search
   readings shared        redact_readings on nested JSON whose readings repeat known values, and on records where
                          every reading puts the places it left out back (since 1.7.3, review S3)
 
-Timing tests: tool/test-all.sh runs the *growth* files alone; PII_SKIP_TIMING=1 skips them.
+Timing tests: the private release gate runs the *growth* files alone; PII_SKIP_TIMING=1 skips them.
 """
 from __future__ import annotations
 

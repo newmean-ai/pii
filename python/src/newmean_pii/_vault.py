@@ -45,6 +45,8 @@ if os.environ.get("NEWMEAN_PII_PURE_SEARCH", "") != "1":
     except ImportError:
         pass
 
+from ._edge_tables import EDGE_EXTEND, EDGE_EXTEND_LETTERS, EDGE_PREPEND
+
 #: Placeholders to restore: a set (current values) or a mapping tag -> value (a snapshot from Vault.bindings).
 Only = Optional[Union[AbstractSet[str], Mapping[str, str]]]
 
@@ -270,7 +272,57 @@ _EDGE_QUOTE = frozenset((chr(0x22), chr(0x27), chr(0x60)))  # " ' and `, their o
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]")
 
 
-def value_edges(text: str, start: int, end: int, label: str = "") -> Optional[Tuple[int, int]]:
+def _in_pairs(r: Sequence[int], c: int) -> bool:
+    """c is in one of the sorted [lo, hi] ranges of the flattened r."""
+    i = bisect.bisect_right(r, c)
+    return i % 2 == 1 or (i > 0 and r[i - 1] == c)
+
+
+def _cluster_extend(c: str) -> bool:
+    """Grapheme_Cluster_Break Extend, ZWJ or SpacingMark (_edge_tables, Unicode 17.0): joins the character before it."""
+    return _in_pairs(EDGE_EXTEND, ord(c))
+
+
+# The controls among the characters the cleaner peels: no mark joins them (GB4, GB5).
+_EDGE_CONTROL = frozenset(chr(c) for c in (0x9, 0xA, 0xB, 0xC, 0xD, 0x85, 0x2028, 0x2029))
+
+
+def _left_cluster(text: str, a: int, b: int) -> int:
+    """Rule R3 of the span-edge note (issue #5): the end of the cluster at a
+    (before b) when the cleaner may peel it whole (CR LF, or the rest of it Extend, ZWJ or SpacingMark characters none of
+    which is a letter), else -1."""
+    if text[a] == "\r" and a + 1 < b and text[a + 1] == "\n":
+        return a + 2
+    e = a + 1
+    if text[a] in _EDGE_CONTROL:
+        return e
+    while e < b and _cluster_extend(text[e]):
+        if ord(text[e]) in EDGE_EXTEND_LETTERS:
+            return -1
+        e += 1
+    return e
+
+
+def _right_cluster(text: str, a: int, b: int) -> Tuple[int, int]:
+    """The start of the cluster that ends at b (after a) when the cleaner may peel it whole, else -1; and where the walk
+    back over the cluster's marks stopped (the result does not depend on a while that place is after a)."""
+    s = b - 1
+    if text[s] == "\n" and s > a and text[s - 1] == "\r":
+        return s - 1, s - 1
+    letter = False
+    while s > a and _cluster_extend(text[s]):
+        letter = letter or ord(text[s]) in EDGE_EXTEND_LETTERS
+        s -= 1
+    if letter or _cluster_extend(text[s]):
+        return -1, s
+    if text[s] in _EDGE_CONTROL and s + 1 < b:  # a control takes no mark: the cluster at the edge is the marks alone
+        return -1, s
+    if s > a and _in_pairs(EDGE_PREPEND, ord(text[s - 1])):
+        return -1, s
+    return s, s
+
+
+def value_edges(text: str, start: int, end: int, label: str = "", plain: bool = False) -> Optional[Tuple[int, int]]:
     """[start, end) of text, a span a detector found with label, without what its edges hold that is not part of the
     value: a model can mark "Kim Minsu." at the end of a sentence, an address with the " (" after it, a name with the
     quotation marks around it or a bytes literal's "b'", and the vault would learn that as the value. At either edge
@@ -281,8 +333,13 @@ def value_edges(text: str, start: int, end: int, label: str = "") -> Optional[Tu
     the "b'" of a Python bytes literal at the start. A date of birth that goes on into the time of its ISO timestamp
     ("1990-01-02T00") is cut at the date, the edge where the vault finds a known date in a timestamp. A bracket whose
     partner is inside stays ("(02) 1234-5678"). None when nothing but white space and punctuation is left; the span
-    without its white space when what is left is too short to be found again (_findable). One pass over the span (the
-    bracket partners in a list): time in proportion to its length. The same in every package (valueEdges in npm)."""
+    without its white space when what is left is too short to be found again (_findable). Every edge is a grapheme
+    cluster boundary (R3): a cluster at an edge goes whole or stays whole ("!" with a combining accent before "Alice"
+    goes with its accent; CR LF goes as one). plain (the plain masking paths, rule R1 of the span-edge note): a SECRET
+    span is not cleaned at all (x2) and the timestamp cut is not made (x1). One pass over the span (the bracket partners
+    in a list): time in proportion to its length. The same in every package (valueEdges in npm)."""
+    if plain and label == "SECRET":
+        return start, end
     # the partner of each bracket in the span (one pass: a stack for each kind of bracket), and how many of each straight
     # quotation mark the span holds, kept as its edges go
     partner = [-1] * (end - start)  # (at i - start; -1: none)
@@ -301,45 +358,66 @@ def value_edges(text: str, start: int, end: int, label: str = "") -> Optional[Tu
         elif c in _EDGE_QUOTE:
             quotes[c] = quotes.get(c, 0) + 1
     a, b = start, end
-    while a < b and text[b - 1] in _EDGE_SPACE:
-        b -= 1
-    while a < b and text[a] in _EDGE_SPACE:
-        a += 1
+    # (_right_cluster kept for one b while its walk stopped after a: a long run of marks at the right edge is walked once,
+    # however many characters the left edge loses, so the time stays in proportion to the span's length)
+    memo = [-1, -1, -1]  # b, result, where the walk stopped
+
+    def right() -> int:
+        if memo[0] != b or memo[2] <= a:
+            memo[1], memo[2] = _right_cluster(text, a, b)
+            memo[0] = b
+        return memo[1]
+
+    # (the first character of the cluster at each edge, when that cluster may go whole; -1 when it stays)
+    while a < b:
+        s = right()
+        if s < 0 or text[s] not in _EDGE_SPACE:
+            break
+        b = s
+    while a < b:
+        e = _left_cluster(text, a, b)
+        if e < 0 or text[a] not in _EDGE_SPACE:
+            break
+        a = e
     ws, we = a, b
     while a < b and label != "SECRET":
-        last = text[b - 1]
-        if (last in _EDGE_SPACE or (last in _EDGE_STOP and not (last == "." and label == "ORG"))
-                or last in _CLOSER  # a bracket that opens at the end
-                or (last in _OPENER and partner[b - 1 - start] < a)  # one that closes what the span does not open
-                or (last in _EDGE_QUOTE and quotes.get(last) == 1)):
+        s = right()
+        last = text[s] if s >= 0 else ""
+        if s >= 0 and (last in _EDGE_SPACE or (last in _EDGE_STOP and not (last == "." and label == "ORG"))
+                       or last in _CLOSER  # a bracket that opens at the end
+                       or (last in _OPENER and partner[s - start] < a)  # one that closes what the span does not open
+                       or (last in _EDGE_QUOTE and quotes.get(last) == 1)):
             if last in _EDGE_QUOTE:
                 quotes[last] = 0
-            b -= 1
+            b = s
             continue
-        first = text[a]
-        if (first in _EDGE_SPACE or (first in _EDGE_STOP and first != ".")
-                or first in _OPENER  # a bracket that closes at the start
-                or (first in _CLOSER and not 0 <= partner[a - start] < b)  # one that opens what the span does not close
-                or (first in _EDGE_QUOTE and quotes.get(first) == 1)):
+        e = _left_cluster(text, a, b)
+        first = text[a] if e >= 0 else ""
+        if e >= 0 and (first in _EDGE_SPACE or (first in _EDGE_STOP and first != ".")
+                       or first in _OPENER  # a bracket that closes at the start
+                       or (first in _CLOSER and not 0 <= partner[a - start] < b)  # one that opens what the span does not close
+                       or (first in _EDGE_QUOTE and quotes.get(first) == 1)):
             if first in _EDGE_QUOTE:
                 quotes[first] = 0
-            a += 1
+            a = e
             continue
         # a pair around all the rest
-        if b - a >= 2 and ((first in _CLOSER and partner[a - start] == b - 1)
-                           or (first in _EDGE_QUOTE and last == first and quotes.get(first) == 2)):
+        if s >= 0 and e >= 0 and e <= s and ((first in _CLOSER and partner[a - start] == s)
+                                             or (first in _EDGE_QUOTE and last == first and quotes.get(first) == 2)):
             if first in _EDGE_QUOTE:
                 quotes[first] = 0
-            a += 1
-            b -= 1
+            a, b = e, s
             continue
-        # the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'")
+        # the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'"); the "b" is a cluster of its own and
+        # the quotation mark's cluster goes whole
         if first == "b" and b - a >= 2 and text[a + 1] in _EDGE_QUOTE and (a == 0 or not _is_word(text[a - 1])):
-            quotes[text[a + 1]] = quotes.get(text[a + 1], 1) - 1
-            a += 2
-            continue
+            qe = _left_cluster(text, a + 1, b)
+            if qe >= 0:
+                quotes[text[a + 1]] = quotes.get(text[a + 1], 1) - 1
+                a = qe
+                continue
         break
-    if label == "DATE_OF_BIRTH" and b - a > 11 and _STAMP.match(text, a, a + 12):
+    if not plain and label == "DATE_OF_BIRTH" and b - a > 11 and _STAMP.match(text, a, a + 12):
         b = a + 10
     if a >= b:
         return None
@@ -348,16 +426,17 @@ def value_edges(text: str, start: int, end: int, label: str = "") -> Optional[Tu
     return (a, b) if _findable(text[a:b]) else (ws, we)
 
 
-def value_spans(text: str, spans: Sequence[Any]) -> List[Any]:
+def value_spans(text: str, spans: Sequence[Any], plain: bool = False) -> List[Any]:
     """spans of text with value_edges, for the vault to learn; a span with nothing left is left out. A block-list span
     (its entry is exact) and a known value's span stay as they are. A span that is not a NamedTuple (a detector of the
-    application's own) comes back as a Span when it changes."""
+    application's own) comes back as a Span when it changes. plain: the cleaning of the plain masking paths
+    (plain_spans)."""
     out: List[Any] = []
     for s in spans:
         if getattr(s, "source", None) in ("block", "vault") or not 0 <= s.start < s.end <= len(text):
             out.append(s)
             continue
-        edges = value_edges(text, s.start, s.end, getattr(s, "label", "") or "")
+        edges = value_edges(text, s.start, s.end, getattr(s, "label", "") or "", plain)
         if edges is None:
             continue
         a, b = edges
@@ -370,6 +449,13 @@ def value_spans(text: str, spans: Sequence[Any]) -> List[Any]:
 
             out.append(Span(a, b, s.label, getattr(s, "source", "model")))
     return out
+
+
+def plain_spans(text: str, spans: Sequence[Any]) -> List[Any]:
+    """The spans the plain masking paths mask (rule R1 of the span-edge note): value_spans without the timestamp cut
+    (x1) and with a SECRET span as it was marked (x2); a block-list span stays as marked, a span with nothing left is
+    dropped and a value too short to be found again keeps its punctuation (the short fallback)."""
+    return value_spans(text, spans, True)
 
 
 def _joins(c: str) -> bool:

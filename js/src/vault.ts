@@ -1,3 +1,7 @@
+import { charBefore, endingAt, findable, inRanges, isWord, NO_SPACE, noSpace, syllable, valueSpans, type Ranges } from "./edges.js";
+
+export { cliticStem, plainSpans, valueEdges, valueSpans } from "./edges.js";
+
 // A vault: the local map from numbered placeholders back to the values they replace, so that masking can be undone in the
 // model's answer and in tool-call arguments. It is an ordinary in-memory object; nothing in it is sent anywhere.
 //
@@ -156,23 +160,6 @@ export function vaultTags(text: string): string[] {
   return Array.from(text.matchAll(TAG), (m) => m[0]);
 }
 
-type Ranges = readonly (readonly [number, number])[];
-// Scripts written without spaces between words (letters and marks of Thai, Lao, Myanmar, Khmer, Tai Tham, Balinese,
-// Javanese, Han, Hiragana and Katakana): the same code point ranges in every package.
-const NO_SPACE: Ranges = [
-  [0x0e01, 0x0e3a], [0x0e40, 0x0e4e], // Thai
-  [0x0e81, 0x0ecf], // Lao
-  [0x1000, 0x103f], [0x1050, 0x108f], [0x109a, 0x109d], [0xa9e0, 0xa9ef], [0xa9fa, 0xa9fe], [0xaa60, 0xaa7f], // Myanmar
-  [0x1780, 0x17d3], [0x17d7, 0x17d7], [0x17dc, 0x17dd], [0x19e0, 0x19ff], // Khmer
-  [0x1a20, 0x1a5e], [0x1a60, 0x1a7c], [0x1a7f, 0x1a7f], [0x1aa7, 0x1aa7], // Tai Tham
-  [0x1b00, 0x1b4c], // Balinese
-  [0xa980, 0xa9c0], [0xa9cf, 0xa9cf], // Javanese
-  [0x2e80, 0x2fdf], [0x3005, 0x3005], [0x3007, 0x3007], [0x3021, 0x3029], [0x3038, 0x303b], // Han radicals, marks
-  [0x3041, 0x3096], [0x309d, 0x309f], // Hiragana
-  [0x30a1, 0x30fa], [0x30fd, 0x30ff], [0x31f0, 0x31ff], [0xff66, 0xff6f], [0xff71, 0xff9d], // Katakana
-  [0x1b000, 0x1b16f], // kana supplement and extensions
-  [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xf900, 0xfaff], [0x20000, 0x3347f], // Han, to Extension J
-];
 // The marks among them (vowel signs, tone marks and the like of Thai, Lao, Myanmar, Khmer, Tai Tham, Balinese and
 // Javanese; Unicode general category M): a mark belongs to the letter before it, so the place before one is no word edge
 // ("สม" is not found in "สมัคร"). The same code point ranges in every package.
@@ -187,176 +174,17 @@ const NO_SPACE_MARKS: Ranges = [
   [0xa980, 0xa983], [0xa9b3, 0xa9c0], // Javanese
 ];
 const HANGUL: Ranges = [[0x1100, 0x11ff], [0x3131, 0x318e], [0xa960, 0xa97f], [0xac00, 0xd7a3], [0xd7b0, 0xd7ff], [0xffa0, 0xffdc]];
-const inRanges = (r: Ranges) => (c: string) => {
-  const cp = c.codePointAt(0)!;
-  return r.some(([a, b]) => cp >= a && cp <= b);
-};
-const noSpace = inRanges(NO_SPACE);
 const noSpaceMark = inRanges(NO_SPACE_MARKS);
 const hangul = inRanges(HANGUL);
-const WORD = /^[\p{L}\p{N}\p{M}_]$/u;
-const isWord = (c: string) => WORD.test(c);
 const NUMBER_CHAR = /^\p{N}$/u;
 const isNumber = (c: string) => NUMBER_CHAR.test(c);
 
 const firstChar = (s: string) => String.fromCodePoint(s.codePointAt(0)!);
-/** The last character of s.slice(Math.max(0, end - 2), end): a surrogate pair as one, a lone surrogate as it is,
- *  undefined when that is empty. What Array.from(s.slice(Math.max(0, end - 2), end)).pop() gives, without the array
- *  and the slice (B5 (e)). */
-const endingAt = (s: string, end: number): string => {
-  const from = Math.max(0, end - 2);
-  const to = Math.min(end, s.length);
-  if (from >= to) return undefined as unknown as string;
-  if (to - from === 2) {
-    const high = s.charCodeAt(from);
-    const low = s.charCodeAt(from + 1);
-    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) return s.slice(from, to);
-  }
-  return s.charAt(to - 1);
-};
+// (endingAt and charBefore, the 1.7.3 forms without the array and the slice, are in edges.ts with valueEdges)
 const lastChar = (s: string) => endingAt(s, s.length);
-const charBefore = (text: string, i: number) => (i <= 0 ? "" : endingAt(text, i));
 // (firstChar(text.slice(i)) without the slice where i is a place in the text)
 const charAt = (text: string, i: number) =>
   i >= text.length ? "" : i < 0 ? firstChar(text.slice(i)) : String.fromCodePoint(text.codePointAt(i)!);
-
-/** A precomposed Hangul syllable (U+AC00 to U+D7A3). */
-const syllable = (c: string) => {
-  const cp = c.codePointAt(0)!;
-  return cp >= 0xac00 && cp <= 0xd7a3;
-};
-/** Long enough to be found again at word edges: 3 characters, or 2 when one is in a script written without spaces or
- *  both are Hangul syllables (Korean particles may follow them). */
-const findable = (v: string) => {
-  const chars = Array.from(v);
-  return chars.length >= 3 || (chars.length === 2 && (chars.some(noSpace) || chars.every(syllable)));
-};
-
-// What a span's edges can hold that is not part of the value (all in the basic plane, so one UTF-16 unit each): white
-// space (Unicode White_Space); sentence punctuation (. , ; : ! ? and the ellipsis, ideographic and full-width forms);
-// brackets and quotation marks, each with its partner.
-const EDGE_SPACE = new Set([
-  0x9, 0xa, 0xb, 0xc, 0xd, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
-  0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
-]);
-const EDGE_STOP = new Set([0x2e, 0x2c, 0x3b, 0x3a, 0x21, 0x3f, 0x2026, 0x3001, 0x3002, 0xff01, 0xff0c, 0xff0e, 0xff1a, 0xff1b, 0xff1f]);
-const DOT = 0x2e;
-const BRACKETS: [number, number][] = [
-  [0x28, 0x29], [0x5b, 0x5d], [0x7b, 0x7d], [0x3c, 0x3e], [0x201c, 0x201d], [0x2018, 0x2019], [0xab, 0xbb], [0x300c, 0x300d],
-  [0x300e, 0x300f], [0xff08, 0xff09], [0xff3b, 0xff3d], [0xff5b, 0xff5d], [0x3008, 0x3009], [0x300a, 0x300b], [0x3010, 0x3011],
-  [0xff1c, 0xff1e], [0x3014, 0x3015],
-];
-const CLOSER = new Map(BRACKETS); // an opening bracket: its closing one
-const OPENER = new Map(BRACKETS.map(([o, c]) => [c, o])); // a closing bracket: its opening one
-const EDGE_QUOTE = new Set([0x22, 0x27, 0x60]); // " ' and `, their own partners
-const SMALL_B = 0x62;
-/** A date as ISO 8601 writes it, followed by "T" and a digit: the start of an ISO timestamp. */
-const STAMP = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]/;
-
-/** [start, end) of `text`, a span a detector found with `label`, without what its edges hold that is not part of the
- *  value: a model can mark "Kim Minsu." at the end of a sentence, an address with the " (" after it, a name with the
- *  quotation marks around it or a bytes literal's "b'", and the vault would learn that as the value. At either edge
- *  white space goes. Then, except in a SECRET (a password can end with "!" or hold brackets): sentence punctuation (at
- *  the start not a ".", and at the end of an ORG not its "." : "Tiffany & Co."); a bracket whose partner is not in the
- *  span, a bracket that opens at the end or closes at the start; a straight quotation mark that is the only one of its
- *  kind left in the span; a pair of brackets, or the only two of one straight quotation mark, around all the rest; and
- *  the "b'" of a Python bytes literal at the start. A date of birth that goes on into the time of its ISO timestamp
- *  ("1990-01-02T00") is cut at the date, the edge where the vault finds a known date in a timestamp. A bracket whose
- *  partner is inside stays ("(02) 1234-5678"). undefined when nothing but white space and punctuation is left; the span
- *  without its white space when what is left is too short to be found again (`findable`). One pass over the span (the
- *  bracket partners in an array): time in proportion to its length. The same in every package. */
-export function valueEdges(text: string, start: number, end: number, label = ""): [number, number] | undefined {
-  // the partner of each bracket in the span (one pass: a stack for each kind of bracket), and how many of each straight
-  // quotation mark the span holds, kept as its edges go
-  const partner = new Int32Array(end - start).fill(-1); // (at i - start; -1: none)
-  const open = new Map<number, number[]>();
-  const quotes = new Map<number, number>();
-  for (let i = start; i < end; i++) {
-    const c = text.charCodeAt(i);
-    if (CLOSER.has(c)) {
-      let stack = open.get(c);
-      if (!stack) open.set(c, (stack = []));
-      stack.push(i);
-    } else if (OPENER.has(c)) {
-      const j = open.get(OPENER.get(c)!)?.pop();
-      if (j !== undefined) {
-        partner[i - start] = j;
-        partner[j - start] = i;
-      }
-    } else if (EDGE_QUOTE.has(c)) quotes.set(c, (quotes.get(c) ?? 0) + 1);
-  }
-  let a = start;
-  let b = end;
-  while (a < b && EDGE_SPACE.has(text.charCodeAt(b - 1))) b--;
-  while (a < b && EDGE_SPACE.has(text.charCodeAt(a))) a++;
-  const [ws, we] = [a, b];
-  const secret = label === "SECRET";
-  while (a < b && !secret) {
-    const last = text.charCodeAt(b - 1);
-    if (
-      EDGE_SPACE.has(last) ||
-      (EDGE_STOP.has(last) && !(last === DOT && label === "ORG")) ||
-      CLOSER.has(last) || // a bracket that opens at the end
-      (OPENER.has(last) && partner[b - 1 - start] < a) || // one that closes what the span does not open
-      (EDGE_QUOTE.has(last) && quotes.get(last) === 1)
-    ) {
-      if (EDGE_QUOTE.has(last)) quotes.set(last, 0);
-      b--;
-      continue;
-    }
-    const first = text.charCodeAt(a);
-    if (
-      EDGE_SPACE.has(first) ||
-      (EDGE_STOP.has(first) && first !== DOT) ||
-      OPENER.has(first) || // a bracket that closes at the start
-      (CLOSER.has(first) && !(partner[a - start] >= 0 && partner[a - start] < b)) || // one that opens what the span does not close
-      (EDGE_QUOTE.has(first) && quotes.get(first) === 1)
-    ) {
-      if (EDGE_QUOTE.has(first)) quotes.set(first, 0);
-      a++;
-      continue;
-    }
-    // a pair around all the rest
-    if (b - a >= 2 && ((CLOSER.has(first) && partner[a - start] === b - 1) || (EDGE_QUOTE.has(first) && last === first && quotes.get(first) === 2))) {
-      if (EDGE_QUOTE.has(first)) quotes.set(first, 0);
-      a++;
-      b--;
-      continue;
-    }
-    // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'")
-    const q = text.charCodeAt(a + 1);
-    if (first === SMALL_B && b - a >= 2 && EDGE_QUOTE.has(q) && !isWord(charBefore(text, a))) {
-      quotes.set(q, (quotes.get(q) ?? 1) - 1);
-      a += 2;
-      continue;
-    }
-    break;
-  }
-  if (label === "DATE_OF_BIRTH" && b - a > 11 && STAMP.test(text.slice(a, a + 12))) b = a + 10;
-  if (a >= b) return undefined;
-  if (a === ws && b === we) return [a, b];
-  return findable(text.slice(a, b)) ? [a, b] : [ws, we];
-}
-
-/** `spans` of `text` with `valueEdges`, for the vault to learn; a span with nothing left is left out. A block-list span
- *  (its entry is exact) and a known value's span stay as they are. */
-export function valueSpans<S extends { start: number; end: number; label?: string; source?: string }>(text: string, spans: readonly S[]): S[] {
-  let out: S[] | undefined;
-  for (let i = 0; i < spans.length; i++) {
-    const s = spans[i];
-    const edges =
-      s.source === "block" || s.source === "vault" || !(0 <= s.start && s.start < s.end && s.end <= text.length)
-        ? ([s.start, s.end] as [number, number])
-        : valueEdges(text, s.start, s.end, s.label);
-    if (edges && edges[0] === s.start && edges[1] === s.end) {
-      out?.push(s);
-      continue;
-    }
-    out ??= spans.slice(0, i);
-    if (edges) out.push({ ...s, start: edges[0], end: edges[1] });
-  }
-  return out ?? (spans as S[]);
-}
 
 // What joins the character before it in the vault's reading: a combining mark, a conjoining Hangul vowel or final
 const JOINS = /^[\p{M}\u1160-\u11ff\ud7b0-\ud7ff]$/u;

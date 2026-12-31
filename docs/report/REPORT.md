@@ -71,7 +71,7 @@ favourite names, ignore country formats and occasionally mislabel. Each was meas
 
 A fuller version of this section, with every figure, is in Appendix M14.
 
-**PII detection systems.** Microsoft Presidio combines NER, regular expressions, rules and checksums [1] but ships English
+**PII detection systems.** Presidio combines NER, regular expressions, rules and checksums [1] but ships English
 recognizers by default; other languages need their own models and context words [2]. GLiNER extracts entity types given as
 labels [3]; its PII fine-tunes [4, 7] and GLiNER2 [5] derivatives include GLiNER2-PII (205M parameters), which covers seven
 European languages and has not been measured on non-European scripts [6]. OpenAI's Privacy Filter (1.5B parameters, 50M active) is "primarily English"
@@ -400,7 +400,7 @@ rebuilds all four files byte for byte from the original downloads.
 **Results** (miss % / over-masking %; our v1.1 students as shipped in release 1.2, default file per tier, scored with the same
 script on CPU, model only; through SDK 1.2.0 every number of ours stays within 0.04 points, Section 6.2; v1.0 rows:
 Appendix Q). The public test column is version 1.1 of the public test (2026-10-31), where values that could match real ones
-were replaced in 569 rows (Section 8); against version 1.0 our students moved by at most 0.05 points and the other detectors by 0.2–1.6. Appendix O keeps the version 1.0 breakdowns.
+were replaced in 569 rows (Section 8); against version 1.0 our students moved by at most 0.05 points and the other detectors by 0.1–1.6. Appendix O keeps the version 1.0 breakdowns.
 
 | model | params | download | public test | KDPII (ko) | openpii (30 lang.) | Nemotron (en) | Gretel finance | ms/row, 1 CPU thread | ms/row, 12 threads or GPU |
 |---|---|---|---|---|---|---|---|---|---|
@@ -551,8 +551,8 @@ numbers above replace them.
 guideline asks for format-valid, fictional identifiers; but generation does not check this. After release we scanned every
 value of the public test, validation and training data and replaced those that could match real ones: national ID, payment card
 and IBAN numbers whose check digits are valid (one digit changed), free-mail e-mail addresses (moved to reserved domains) and
-names of public figures (public test 1.1: 569 rows; validation 1,923; training 39,724). We still do not claim that every value is
-fictional, and will remove any value on request (hoonjae@newmean.ai).
+names of public figures (version 1.1 of the public test: 569 rows; validation 1,923; training 39,724). We still do not claim that every
+value is fictional, and will remove any value on request (hoonjae@newmean.ai).
 
 **Masking.** The SDK masks the spans it detects before text is sent; anything it misses is sent unmasked (Section 7).
 

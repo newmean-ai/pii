@@ -1,4 +1,4 @@
-"""Microsoft Presidio: the newmean-pii models as a recognizer for ``presidio-analyzer``.
+"""Presidio: the newmean-pii models as a recognizer for ``presidio-analyzer``.
 
     from presidio_analyzer import AnalyzerEngine
     from newmean_pii.presidio import NewmeanPIIRecognizer
@@ -18,6 +18,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from presidio_analyzer import AnalysisExplanation, EntityRecognizer, RecognizerResult
 
 from ._redactor import Redactor, create_redactor
+from ._vault import plain_spans
 
 __all__ = ["ENTITY_MAPPING", "NewmeanPIIRecognizer", "recognizers"]
 
@@ -98,7 +99,9 @@ class NewmeanPIIRecognizer(EntityRecognizer):
             return []
         wanted = None if not entities else set(entities)
         results = []
-        for span in self._shared.get().detect(text):
+        # (Presidio's anonymizer masks with these offsets: cleaned once as plain redact cleans them, rule R1 of the span-edge
+        # note)
+        for span in plain_spans(text, self._shared.get().detect(text)):
             entity = self._mapping.get(span.label)
             if entity is None or (wanted is not None and entity not in wanted):
                 continue

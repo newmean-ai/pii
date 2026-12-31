@@ -1,0 +1,1349 @@
+{
+ "about": "Snapping cases of criterion 3 of the span-edge note of issue #5 (C core and JS port), written by native/core/tests/gen_snap_cases.py. Offsets in code points; source as pii.h bits.",
+ "rows": [
+  {
+   "id": "r2/0027s",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/0027S",
+   "text": "Kim'S car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/2019s",
+   "text": "Kim\u2019s car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/2019S",
+   "text": "Kim\u2019S car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/words-off",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": false
+  },
+  {
+   "id": "r2/partial-stem",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     2,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/model-took-clitic",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/inner-apostrophe",
+   "text": "O'Brien's car",
+   "spans": [
+    [
+     0,
+     7,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     7,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/inner-apostrophe-partial",
+   "text": "O'Brien's car",
+   "spans": [
+    [
+     2,
+     7,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     7,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/plural",
+   "text": "the Smiths' car",
+   "spans": [
+    [
+     4,
+     10,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     4,
+     10,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/hyphen",
+   "text": "Jean-Luc's car",
+   "spans": [
+    [
+     0,
+     4,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     8,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/chained-joiners",
+   "text": "Kim's-house",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     11,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/second-clitic",
+   "text": "Kim's's",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/digits",
+   "text": "555-0100's",
+   "spans": [
+    [
+     0,
+     3,
+     "PHONE",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     8,
+     "PHONE",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/email",
+   "text": "kim@example.com's",
+   "spans": [
+    [
+     0,
+     15,
+     "EMAIL",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     15,
+     "EMAIL",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/person-l2",
+   "text": "Mr Kim's car",
+   "spans": [
+    [
+     0,
+     6,
+     "PERSON_L2",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     6,
+     "PERSON_L2",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/regex-source",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     2
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     2
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/both-sources",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     3
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     3
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/org",
+   "text": "McDonald's menu",
+   "spans": [
+    [
+     0,
+     8,
+     "ORG",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     10,
+     "ORG",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/address",
+   "text": "St Mary's Road",
+   "spans": [
+    [
+     0,
+     7,
+     "ADDRESS",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     9,
+     "ADDRESS",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/secret",
+   "text": "dad's",
+   "spans": [
+    [
+     0,
+     3,
+     "SECRET",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     5,
+     "SECRET",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/username",
+   "text": "kim_minsu's",
+   "spans": [
+    [
+     0,
+     9,
+     "USERNAME",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     11,
+     "USERNAME",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/id",
+   "text": "AB-1234's",
+   "spans": [
+    [
+     0,
+     7,
+     "ID_NUMBER",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     9,
+     "ID_NUMBER",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/short-replay",
+   "text": "Al's car",
+   "spans": [
+    [
+     0,
+     2,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     4,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/whitespace-stem",
+   "text": "x Al's car",
+   "spans": [
+    [
+     1,
+     4,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     1,
+     6,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/bracket-short",
+   "text": "x (Al's car",
+   "spans": [
+    [
+     2,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     2,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/marks",
+   "text": "Jose\u0301's car",
+   "spans": [
+    [
+     0,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/mark-short",
+   "text": "Ae\u0301's",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     5,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/three-letters",
+   "text": "Ann's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/two-syllables",
+   "text": "Ann Li's car",
+   "spans": [
+    [
+     4,
+     6,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     4,
+     8,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/hangul",
+   "text": "\uae40\ubbfc\uc218's",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/no-space",
+   "text": "\u7530\u4e2d's",
+   "spans": [
+    [
+     0,
+     2,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     2,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/not-a-word-end",
+   "text": "Kim'sy",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     6,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/digit-after",
+   "text": "Kim's2",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     6,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r2/end-of-text",
+   "text": "Kim's",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true
+  },
+  {
+   "id": "r4/0027s",
+   "text": "Kim's car",
+   "spans": [],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/0027S",
+   "text": "Kim'S car",
+   "spans": [],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/2019s",
+   "text": "Kim\u2019s car",
+   "spans": [],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/2019S",
+   "text": "Kim\u2019S car",
+   "spans": [],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/words-off",
+   "text": "Kim's car",
+   "spans": [],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": false,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/phone",
+   "text": "555-0100's",
+   "spans": [],
+   "want": [
+    [
+     0,
+     8,
+     "PHONE",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "555-0100",
+     "PHONE"
+    ]
+   ]
+  },
+  {
+   "id": "r4/org-no-match",
+   "text": "Acme's shop",
+   "spans": [],
+   "want": [],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Acme",
+     "ORG"
+    ]
+   ]
+  },
+  {
+   "id": "r4/not-a-word-end",
+   "text": "Kim'sy",
+   "spans": [],
+   "want": [],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/left-unchanged",
+   "text": "O'Kim's",
+   "spans": [],
+   "want": [],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/over-secret",
+   "text": "Dad's car",
+   "spans": [
+    [
+     0,
+     3,
+     "SECRET",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     5,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Dad",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/over-person",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/existing-block-merged",
+   "text": "Lee Kim's",
+   "spans": [
+    [
+     0,
+     7,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     9,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Lee",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r4/entry-with-clitic",
+   "text": "Kim's car",
+   "spans": [],
+   "want": [
+    [
+     0,
+     5,
+     "PERSON",
+     8
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "block": [
+    [
+     "Kim's",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "allow/final",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [],
+   "plain": true,
+   "words": true,
+   "allow": [
+    [
+     "Kim",
+     null
+    ]
+   ]
+  },
+  {
+   "id": "allow/entry-with-clitic",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": true,
+   "words": true,
+   "allow": [
+    [
+     "Kim's",
+     null
+    ]
+   ]
+  },
+  {
+   "id": "allow/label-family",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [],
+   "plain": true,
+   "words": true,
+   "allow": [
+    [
+     "Kim",
+     "PERSON"
+    ]
+   ]
+  },
+  {
+   "id": "r5/vote-on",
+   "text": "name\nAnderson's\nAnderson's\nAnderson's\nAnderson's\nAnderson's",
+   "spans": [
+    [
+     5,
+     13,
+     "PERSON",
+     1
+    ],
+    [
+     16,
+     24,
+     "PERSON",
+     1
+    ],
+    [
+     27,
+     35,
+     "PERSON",
+     1
+    ],
+    [
+     38,
+     46,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     5,
+     15,
+     "PERSON",
+     4
+    ],
+    [
+     16,
+     26,
+     "PERSON",
+     4
+    ],
+    [
+     27,
+     37,
+     "PERSON",
+     4
+    ],
+    [
+     38,
+     48,
+     "PERSON",
+     4
+    ],
+    [
+     49,
+     59,
+     "PERSON",
+     4
+    ]
+   ],
+   "plain": false,
+   "words": true,
+   "allow": [
+    [
+     "Anderson",
+     null
+    ]
+   ],
+   "delimiter": ",",
+   "vote": true
+  },
+  {
+   "id": "r5/vote-off",
+   "text": "name\nAnderson's\nAnderson's\nAnderson's\nAnderson's\nAnderson's",
+   "spans": [
+    [
+     5,
+     13,
+     "PERSON",
+     1
+    ],
+    [
+     16,
+     24,
+     "PERSON",
+     1
+    ],
+    [
+     27,
+     35,
+     "PERSON",
+     1
+    ],
+    [
+     38,
+     46,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [],
+   "plain": false,
+   "words": true,
+   "allow": [
+    [
+     "Anderson",
+     null
+    ]
+   ],
+   "delimiter": ",",
+   "vote": false
+  },
+  {
+   "id": "table/cell",
+   "text": "name,n\nKim's,1\nLee's,2",
+   "spans": [
+    [
+     7,
+     10,
+     "PERSON",
+     1
+    ],
+    [
+     15,
+     18,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     7,
+     10,
+     "PERSON",
+     1
+    ],
+    [
+     15,
+     18,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": false,
+   "words": true,
+   "delimiter": ",",
+   "vote": false
+  },
+  {
+   "id": "table/quoted-cell",
+   "text": "name,n\n\"Kim's\",1\n\"Lee's\",2",
+   "spans": [
+    [
+     8,
+     11,
+     "PERSON",
+     1
+    ],
+    [
+     18,
+     21,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     8,
+     11,
+     "PERSON",
+     1
+    ],
+    [
+     18,
+     21,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": false,
+   "words": true,
+   "delimiter": ",",
+   "vote": false
+  },
+  {
+   "id": "table/clitic-past-cell",
+   "text": "name,n\nKim,'s\nLee,'s",
+   "spans": [
+    [
+     7,
+     10,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     7,
+     10,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": false,
+   "words": true,
+   "delimiter": ",",
+   "vote": false
+  },
+  {
+   "id": "table/not-a-table",
+   "text": "Kim's car",
+   "spans": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "want": [
+    [
+     0,
+     3,
+     "PERSON",
+     1
+    ]
+   ],
+   "plain": false,
+   "words": true
+  }
+ ]
+}

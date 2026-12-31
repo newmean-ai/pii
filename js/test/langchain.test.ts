@@ -1473,7 +1473,7 @@ describe("piiMiddleware with a vault: the model's own request fields (gate run o
 
   // (1.7.3, a class A of bot/38-t5-fix-own-fields: @langchain/google-genai's ChatGoogleGenerativeAI puts safetySettings
   // into its client when it is made, outside invocationParams, so a known value there was sent as written. The real
-  // class runs in the gate step g5-own-fields: training/scripts/sdk_checks/own_fields_probe.mjs)
+  // class runs in the private release gate's step g5-own-fields)
   it("fails the call before sending when a field the model does not report in its invocationParams holds a known value (Google safetySettings)", async () => {
     const sent: Record<string, unknown>[] = [];
     class GoogleLike extends FakeListChatModel {

@@ -77,8 +77,10 @@ describe("block and allow without a model", () => {
   it("matches on word boundaries, before Korean particles, case-insensitively in ASCII", () => {
     expect(run("박지훈님께서는 김박지훈 박지훈A")).toEqual(["박지훈:PERSON:block", "박지훈:PERSON:block"]);
     expect(run("KIM, Kimberly, kim. Kim")).toEqual(["KIM:PERSON:block", "kim:PERSON:block", "Kim:PERSON:block"]);
-    // apostrophes and hyphens join words (the wholeWords rule): "kim's" and "Kim-Lee" are other words
-    expect(run("kim's Kim-Lee")).toEqual([]);
+    // apostrophes and hyphens join words (the wholeWords rule): "Kim-Lee" is another word; a PERSON entry also ends
+    // before a possessive "'s" (rule R4 of the span-edge note, since the release after 1.7.3)
+    expect(run("kim's Kim-Lee")).toEqual(["kim:PERSON:block"]);
+    expect(run("kim'sy Kim's-house")).toEqual([]);
     expect(run("Ann Lee Kim said")).toEqual(["Ann Lee Kim:PERSON:block"]); // overlapping entries cover every word
     expect(run("박지훈" + "님".repeat(MAX_PARTICLE_RUN))).toEqual(["박지훈:PERSON:block"]); // a rest of MAX_PARTICLE_RUN particles
     expect(run("박지훈" + "님".repeat(MAX_PARTICLE_RUN + 1))).toEqual([]); // a longer rest is part of the word

@@ -233,7 +233,7 @@ The report's Section 2 is a compressed version of this text; reference numbers a
 
 ### M14.1 PII detection systems
 
-**Rule and NER pipelines.** Microsoft Presidio combines predefined or custom recognizers based on named entity recognition, regular expressions, rule-based logic and checksums [1]. In its default configuration it ships recognizers and models for English only. Other languages need a spaCy, Stanza or transformers model and per-language context words, because "each recognizer can support one language" [2].
+**Rule and NER pipelines.** Presidio combines predefined or custom recognizers based on named entity recognition, regular expressions, rule-based logic and checksums [1]. In its default configuration it ships recognizers and models for English only. Other languages need a spaCy, Stanza or transformers model and per-language context words, because "each recognizer can support one language" [2].
 
 **GLiNER and PII variants.** GLiNER is a compact bidirectional-encoder model that extracts arbitrary entity types given as labels [3]. Its PII fine-tunes include `gliner_multi_pii-v1`, trained on a synthetic PII set [4], and GLiNER2 [5] derivatives. One of these, GLiNER2-PII (205M parameters), covers 42 types in seven European languages and states that its performance on non-European scripts has not been measured [6]. Another, `gliner-pii-edge-v1.0`, lists 60+ categories [7].
 

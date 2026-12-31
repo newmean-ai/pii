@@ -370,7 +370,9 @@ final class NewmeanPii implements Finalizable {
     String maskChar = '*',
     String Function(PiiSpan span, String original)? replace,
   }) async {
-    final spans = await detect(text);
+    // (rule R1 of the span-edge note: the spans masked, returned and given to replace are without what their edges hold
+    // that is not part of the value, as the vault learns them; a SECRET as marked, no timestamp cut)
+    final spans = plainSpans(text, await detect(text));
     return PiiRedaction(applyRedaction(text, spans, mode: mode, maskChar: maskChar, replace: replace), spans);
   }
 
@@ -395,7 +397,7 @@ final class NewmeanPii implements Finalizable {
     String maskChar = '*',
     String Function(PiiSpan span, String original)? replace,
   }) {
-    final spans = detectSync(text);
+    final spans = plainSpans(text, detectSync(text)); // (R1)
     return PiiRedaction(applyRedaction(text, spans, mode: mode, maskChar: maskChar, replace: replace), spans);
   }
 
@@ -412,7 +414,10 @@ final class NewmeanPii implements Finalizable {
     String maskChar = '*',
     String Function(PiiSpan span, String original)? replace,
   }) async {
-    final spans = await detectTable(text, delimiter: delimiter, header: header, vote: vote, context: context);
+    final spans = plainSpans(
+      text,
+      await detectTable(text, delimiter: delimiter, header: header, vote: vote, context: context),
+    ); // (R1)
     return PiiRedaction(applyRedaction(text, spans, mode: mode, maskChar: maskChar, replace: replace), spans);
   }
 
@@ -427,7 +432,10 @@ final class NewmeanPii implements Finalizable {
     String maskChar = '*',
     String Function(PiiSpan span, String original)? replace,
   }) {
-    final spans = detectTableSync(text, delimiter: delimiter, header: header, vote: vote, context: context);
+    final spans = plainSpans(
+      text,
+      detectTableSync(text, delimiter: delimiter, header: header, vote: vote, context: context),
+    ); // (R1)
     return PiiRedaction(applyRedaction(text, spans, mode: mode, maskChar: maskChar, replace: replace), spans);
   }
 
@@ -449,7 +457,7 @@ final class NewmeanPii implements Finalizable {
 
 /// What a redactor runs ([NewmeanPii.info]).
 final class PiiRedactorInfo {
-  /// Version of this package and its native core ("1.7.3").
+  /// Version of this package and its native core ("1.7.4").
   final String packageVersion;
 
   /// Model release ("1.1.0"; Hugging Face tag v1.1.0).

@@ -508,8 +508,8 @@ const GOOGLE = ["google", "vertex", "googleVertex"];
 const BEDROCK = ["bedrock", "amazonBedrock"];
 // The providers whose options the AI SDK has (`providerOptions.<name>`). Their numeric settings stay numbers directly
 // under their name. A provider name that is not here is data, every key and value of it (an OpenAI-compatible provider
-// spreads its options into the request body as they are). training/scripts/sdk_checks/http_bodies/provider_ids.mjs
-// reads the names the installed adapters read and fails when one is missing here.
+// spreads its options into the request body as they are). A check of the private release gate reads the names the
+// installed adapters read and fails when one is missing here.
 const KNOWN_PROVIDERS: readonly string[] = [
   "openai", "azure", "anthropic", "google", "vertex", "googleVertex", "bedrock", "amazonBedrock", "mistral", "groq", "xai",
   "deepseek", "cohere", "perplexity", "fireworks", "togetherai", "cerebras", "deepinfra", "gateway", "openrouter",
@@ -627,7 +627,7 @@ const SETTINGS_PATHS: OptionPaths = {
     ["logit_bias", "*"], ["logitBias", "*"], ["headers", "*"],
     // message-like settings: the types of Anthropic's system blocks and of the Responses API's items, their content
     // parts and summary parts, and reasoning sent back encrypted (as Python's _SETTINGS_PATHS has them; since 1.7.3,
-    // TR6: provider_settings.py compares the two lists)
+    // TR6: a check of the private release gate compares the two lists)
     ["system", "*", "type"], ["system", "*", "cache_control", "type"],
     ...under(["input", "instructions"], [["*", "type"], ["*", "content", "*", "type"], ["*", "summary", "*", "type"], ["*", "encrypted_content"]]),
   ],

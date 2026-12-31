@@ -61,7 +61,7 @@ fn apply_redaction_vault_learns_the_value_too() {
 /// A name and the text of size n.
 type Shape = (&'static str, fn(usize) -> String);
 
-// Doubling test (run alone by tool/test-all.sh: "growth" in the name): leaving out what a span's edges hold takes time in
+// Doubling test (run alone by the private release gate: "growth" in the name): leaving out what a span's edges hold takes time in
 // proportion to the span, however many brackets, quotation marks, stops or spaces it has to look past.
 #[test]
 fn span_edges_growth() {

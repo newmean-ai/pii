@@ -1768,7 +1768,7 @@ describe("piiMiddleware with a vault: provider options and schemas (23rd outside
   it("writes placeholders without brackets in Google labels and Bedrock request metadata, and fails the call on a known number there (1.7.3 TR5)", async () => {
     // Google takes only lowercase letters, international characters, digits, "_" and "-" in a label, Bedrock only
     // letters, digits, white space and ":_@$#=/+,-." in request metadata; both adapters take only strings there. Through
-    // the real adapters: training/scripts/sdk_checks/http_bodies, fixtures "adapter-fields".
+    // the real adapters: the private release gate's HTTP-body runners, fixtures "adapter-fields".
     const vault = known();
     vault.tag("PERSON", "kim-minsu");
     vault.tag("PHONE", "821023456789");
@@ -1786,7 +1786,7 @@ describe("piiMiddleware with a vault: provider options and schemas (23rd outside
       // (an adapter that does not read the options under that name does not send them: the number is data there)
       expect((await call({ [google]: { labels: { phone: 821023456789 } } })).providerOptions[google].labels, google).toEqual({ phone: "phone_1" });
     }
-    // which names an adapter reads depends on its version (provider_ids.mjs): @ai-sdk/google reads only "google";
+    // which names an adapter reads depends on its version (the private gate's check): @ai-sdk/google reads only "google";
     // @ai-sdk/google-vertex 3 (v2) "google", 4 (v3) "vertex" too, 5 (v4) "googleVertex" too
     const reads = async (name: string, provider: string, spec: string) =>
       call({ [name]: { labels: { phone: 821023456789 } } }, provider, spec).then(() => false, () => true);
@@ -1844,7 +1844,7 @@ describe("piiMiddleware with a vault: provider options and schemas (23rd outside
 
   it("reads each name a provider's adapters read as that provider's: googleVertex and amazonBedrock too (1.7.3 TR6)", async () => {
     // @ai-sdk/google and @ai-sdk/google-vertex read "googleVertex", @ai-sdk/amazon-bedrock 5 reads "amazonBedrock"
-    // (training/scripts/sdk_checks/http_bodies/provider_ids.mjs). Under a name the middleware did not know, the numbers
+    // (a check of the private release gate). Under a name the middleware did not know, the numbers
     // a provider defines became placeholder strings, which the adapter refuses, and its identifiers were hidden.
     const vault = known();
     vault.tag("ID", "2048");

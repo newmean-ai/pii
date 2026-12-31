@@ -21,6 +21,7 @@
 // units, as in PiiSpan.
 import 'dart:convert';
 
+import 'edge_tables.dart';
 import 'redaction.dart';
 import 'span.dart';
 import 'upper.dart';
@@ -379,6 +380,73 @@ bool _isoStamp(String text, int at) {
       d(11);
 }
 
+/// Whether [c] is in one of the sorted [lo, hi] ranges of the flattened [r].
+bool _inPairs(List<int> r, int c) {
+  var lo = 0, hi = r.length >> 1;
+  while (lo < hi) {
+    final mid = (lo + hi) >> 1;
+    if (c > r[2 * mid + 1]) {
+      lo = mid + 1;
+    } else if (c < r[2 * mid]) {
+      hi = mid;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Grapheme_Cluster_Break Extend, ZWJ or SpacingMark (edge_tables.dart, Unicode 17.0): joins the character before it.
+bool _clusterExtend(int c) => _inPairs(edgeExtend, c);
+
+/// The controls among the characters the cleaner peels: no mark joins them (GB4, GB5).
+const _edgeControl = {0x9, 0xA, 0xB, 0xC, 0xD, 0x85, 0x2028, 0x2029};
+
+/// Rule R3 of the span-edge note (issue #5): the end of the cluster at [a]
+/// (before [b]) when the cleaner may peel it whole (CR LF, or the rest of it Extend, ZWJ or SpacingMark characters none
+/// of which is a letter), else -1.
+int _leftCluster(String text, int a, int b) {
+  final c = _cpAt(text, a);
+  if (c == 0xD && a + 1 < b && text.codeUnitAt(a + 1) == 0xA) return a + 2;
+  var e = a + (c > 0xFFFF ? 2 : 1);
+  if (_edgeControl.contains(c)) return e;
+  while (e < b) {
+    final x = _cpAt(text, e);
+    if (!_clusterExtend(x)) break;
+    if (edgeExtendLetters.contains(x)) return -1;
+    e += x > 0xFFFF ? 2 : 1;
+  }
+  return e;
+}
+
+/// The start of the cluster that ends at [b] (after [a]) when the cleaner may peel it whole, else -1; and where the walk
+/// back over the cluster's marks stopped (the result does not depend on [a] while that place is after [a]).
+(int, int) _rightCluster(String text, int a, int b) {
+  int back(int i) {
+    final lo = text.codeUnitAt(i - 1);
+    if (i - 2 >= a && lo >= 0xDC00 && lo <= 0xDFFF) {
+      final hi = text.codeUnitAt(i - 2);
+      if (hi >= 0xD800 && hi <= 0xDBFF) return i - 2;
+    }
+    return i - 1;
+  }
+
+  var s = back(b);
+  if (text.codeUnitAt(s) == 0xA && s - 1 >= a && text.codeUnitAt(s - 1) == 0xD) return (s - 1, s - 1);
+  var c = _cpAt(text, s);
+  var letter = false;
+  while (s > a && _clusterExtend(c)) {
+    letter = letter || edgeExtendLetters.contains(c);
+    s = back(s);
+    c = _cpAt(text, s);
+  }
+  if (letter || _clusterExtend(c)) return (-1, s);
+  // (a control takes no mark: the cluster at the edge is the marks alone)
+  if (_edgeControl.contains(c) && s + 1 < b) return (-1, s);
+  if (s > a && _inPairs(edgePrepend, _cpAt(text, back(s)))) return (-1, s);
+  return (s, s);
+}
+
 /// [start, end) of [text], a span a detector found with [label], without what its edges hold that is not part of the
 /// value: a model can mark "Kim Minsu." at the end of a sentence, an address with the " (" after it, a name with the
 /// quotation marks around it or a bytes literal's "b'", and the vault would learn that as the value. At either edge
@@ -389,9 +457,13 @@ bool _isoStamp(String text, int at) {
 /// the "b'" of a Python bytes literal at the start. A date of birth that goes on into the time of its ISO timestamp
 /// ("1990-01-02T00") is cut at the date, the edge where the vault finds a known date in a timestamp. A bracket whose
 /// partner is inside stays ("(02) 1234-5678"). null when nothing but white space and punctuation is left; the span
-/// without its white space when what is left is too short to be found again ([_longEnough]). One pass over the span
-/// (the bracket partners in a list): time in proportion to its length. The same in every package.
-(int, int)? _valueEdges(String text, int start, int end, [String label = '']) {
+/// without its white space when what is left is too short to be found again ([_longEnough]). Every edge is a grapheme
+/// cluster boundary (R3): a cluster at an edge goes whole or stays whole ("!" with a combining accent before "Alice"
+/// goes with its accent; CR LF goes as one). [plain] (the plain masking paths, rule R1 of the span-edge note): a SECRET
+/// span is not cleaned at all (x2) and the timestamp cut is not made (x1). One pass over the span (the bracket partners
+/// in a list): time in proportion to its length. The same in every package.
+(int, int)? _valueEdges(String text, int start, int end, [String label = '', bool plain = false]) {
+  if (plain && label == 'SECRET') return (start, end);
   // the partner of each bracket in the span (one pass: a stack for each kind of bracket), and how many of each straight
   // quotation mark the span holds, kept as its edges go
   final partner = List<int>.filled(end - start, -1); // (at i - start; -1: none)
@@ -413,76 +485,108 @@ bool _isoStamp(String text, int at) {
     }
   }
   var a = start, b = end;
-  while (a < b && _edgeSpace.contains(text.codeUnitAt(b - 1))) {
-    b--;
+  // (_rightCluster kept for one b while its walk stopped after a: a long run of marks at the right edge is walked once,
+  // however many characters the left edge loses, so the time stays in proportion to the span's length)
+  var memoB = -1, memoResult = -1, memoStop = -1;
+  int right() {
+    if (memoB != b || memoStop <= a) {
+      (memoResult, memoStop) = _rightCluster(text, a, b);
+      memoB = b;
+    }
+    return memoResult;
   }
-  while (a < b && _edgeSpace.contains(text.codeUnitAt(a))) {
-    a++;
+
+  // (the first character of the cluster at each edge, when that cluster may go whole; -1 when it stays)
+  while (a < b) {
+    final s = right();
+    if (s < 0 || !_edgeSpace.contains(text.codeUnitAt(s))) break;
+    b = s;
+  }
+  while (a < b) {
+    final e = _leftCluster(text, a, b);
+    if (e < 0 || !_edgeSpace.contains(text.codeUnitAt(a))) break;
+    a = e;
   }
   final ws = a, we = b;
   while (a < b && label != 'SECRET') {
-    final last = text.codeUnitAt(b - 1);
-    if (_edgeSpace.contains(last) ||
-        (_edgeStop.contains(last) && !(last == 0x2E && label == 'ORG')) ||
-        _closer.containsKey(last) || // a bracket that opens at the end
-        (_opener.containsKey(last) && partner[b - 1 - start] < a) || // one that closes what the span does not open
-        (_edgeQuote.contains(last) && quotes[last] == 1)) {
+    final s = right();
+    final last = s >= 0 ? text.codeUnitAt(s) : -1;
+    if (s >= 0 &&
+        (_edgeSpace.contains(last) ||
+            (_edgeStop.contains(last) && !(last == 0x2E && label == 'ORG')) ||
+            _closer.containsKey(last) || // a bracket that opens at the end
+            (_opener.containsKey(last) && partner[s - start] < a) || // one that closes what the span does not open
+            (_edgeQuote.contains(last) && quotes[last] == 1))) {
       quotes.remove(last);
-      b--;
+      b = s;
       continue;
     }
-    final first = text.codeUnitAt(a);
-    if (_edgeSpace.contains(first) ||
-        (_edgeStop.contains(first) && first != 0x2E) ||
-        _opener.containsKey(first) || // a bracket that closes at the start
-        (_closer.containsKey(first) &&
-            !(partner[a - start] >= 0 && partner[a - start] < b)) || // one that opens what the span does not close
-        (_edgeQuote.contains(first) && quotes[first] == 1)) {
+    final e = _leftCluster(text, a, b);
+    final first = e >= 0 ? text.codeUnitAt(a) : -1;
+    if (e >= 0 &&
+        (_edgeSpace.contains(first) ||
+            (_edgeStop.contains(first) && first != 0x2E) ||
+            _opener.containsKey(first) || // a bracket that closes at the start
+            (_closer.containsKey(first) &&
+                !(partner[a - start] >= 0 && partner[a - start] < b)) || // one that opens what the span does not close
+            (_edgeQuote.contains(first) && quotes[first] == 1))) {
       quotes.remove(first);
-      a++;
+      a = e;
       continue;
     }
     // a pair around all the rest
-    if (b - a >= 2 &&
-        ((_closer.containsKey(first) && partner[a - start] == b - 1) ||
+    if (s >= 0 &&
+        e >= 0 &&
+        e <= s &&
+        ((_closer.containsKey(first) && partner[a - start] == s) ||
             (_edgeQuote.contains(first) && last == first && quotes[first] == 2))) {
       quotes.remove(first);
-      a++;
-      b--;
+      a = e;
+      b = s;
       continue;
     }
-    // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'")
+    // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'"); the "b" is a cluster of its own and
+    // the quotation mark's cluster goes whole
     if (first == 0x62 &&
         b - a >= 2 &&
         _edgeQuote.contains(text.codeUnitAt(a + 1)) &&
         (a == 0 || !_isWord(_cpBefore(text, a)))) {
-      final q = text.codeUnitAt(a + 1);
-      final k = quotes[q];
-      if (k != null) quotes[q] = k - 1;
-      a += 2;
-      continue;
+      final qe = _leftCluster(text, a + 1, b);
+      if (qe >= 0) {
+        final q = text.codeUnitAt(a + 1);
+        final k = quotes[q];
+        if (k != null) quotes[q] = k - 1;
+        a = qe;
+        continue;
+      }
     }
     break;
   }
-  if (label == 'DATE_OF_BIRTH' && b - a > 11 && _isoStamp(text, a)) b = a + 10;
+  if (!plain && label == 'DATE_OF_BIRTH' && b - a > 11 && _isoStamp(text, a)) b = a + 10;
   if (a >= b) return null;
   if ((a == ws && b == we) || _longEnough(text.substring(a, b))) return (a, b);
   return (ws, we);
 }
 
 /// [spans] of [text] with [_valueEdges], for the vault to learn; a span with nothing left is left out. A block-list span
-/// (its entry is exact) and a known value's span stay as they are.
-List<PiiSpan> _valueSpans(String text, List<PiiSpan> spans) => [
+/// (its entry is exact) and a known value's span stay as they are. [plain]: the cleaning of the plain masking paths
+/// ([plainSpans]).
+List<PiiSpan> _valueSpans(String text, List<PiiSpan> spans, [bool plain = false]) => [
   for (final s in spans)
     if (s.source == 'block' || s.source == 'vault' || s.start < 0 || s.start >= s.end || s.end > text.length)
       s
     else
-      ...switch (_valueEdges(text, s.start, s.end, s.label)) {
+      ...switch (_valueEdges(text, s.start, s.end, s.label, plain)) {
         null => const <PiiSpan>[],
         (final a, final b) when a != s.start || b != s.end => [PiiSpan(a, b, s.label, s.source)],
         _ => [s],
       },
 ];
+
+/// The spans the plain masking paths mask (rule R1 of the span-edge note): [_valueSpans] without the timestamp cut (x1)
+/// and with a SECRET span as it was marked (x2); a block-list span stays as marked, a span with nothing left is dropped
+/// and a value too short to be found again keeps its punctuation (the short fallback). Not exported.
+List<PiiSpan> plainSpans(String text, List<PiiSpan> spans) => _valueSpans(text, spans, true);
 
 /// Whether a UTF-16 unit changes in the vault's reading of a text (full-width ASCII, U+3000, a conjoining Hangul vowel
 /// or final).
@@ -691,8 +795,15 @@ int _cpBefore(String t, int i) {
   return c;
 }
 
-int _cpAt(String t, int i) =>
-    String.fromCharCodes(t.codeUnits.sublist(i, i + 2 <= t.length ? i + 2 : i + 1)).runes.first;
+/// The code point at UTF-16 index [i] of [text] (a lone surrogate as itself).
+int _cpAt(String text, int i) {
+  final c = text.codeUnitAt(i);
+  if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length) {
+    final d = text.codeUnitAt(i + 1);
+    if (d >= 0xDC00 && d <= 0xDFFF) return 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00);
+  }
+  return c;
+}
 
 /// A number as JSON writes one, with a sign in front or without ("4524", "-4.524e3", "+8210"; not "04524"): what an
 /// exponent can be.

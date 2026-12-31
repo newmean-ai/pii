@@ -742,6 +742,37 @@ def edge_inputs(rng, n=60):
     return rows
 
 
+def test_snap_cases(cli, label="snapping cases"):
+    """Criterion 3 of the span-edge note (issue #5): the rows of
+    snap_cases.json (rules R2, R4 and R5, written from the rules by gen_snap_cases.py) give their expected spans in the C
+    core (pii_cli apply) and in the JS port (js_table.mjs apply), the same table for both."""
+    print(f"[{label}] R2, R4 and R5 on fixed spans: pii_cli apply and the npm package's steps vs snap_cases.json")
+    rows = json.loads((HERE / "snap_cases.json").read_text())["rows"]
+    payload = "".join(json.dumps({k: v for k, v in r.items() if k not in ("id", "want")}) + "\n" for r in rows).encode()
+    p = subprocess.run([str(cli), "apply"], input=payload, capture_output=True)
+    if p.returncode:
+        return check(False, f"apply failed: {p.stderr.decode()[-500:]}")
+    c = [json.loads(l)["spans"] for l in p.stdout.decode().splitlines()]
+    bad = [(r["id"], got, r["want"]) for r, got in zip(rows, c) if got != r["want"]]
+    for b in bad[:5]:
+        print(f"    {b[0]}: c {b[1]}, want {b[2]}")
+    check(not bad and len(c) == len(rows), f"C core: {len(rows) - len(bad)}/{len(rows)} rows as expected")
+    node, ts = shutil.which("node"), REPO / "js" / "src" / "table.ts"
+    if os.environ.get("PII_JS") == "0" or not node or not ts.exists():
+        return skip("node or js/src/table.ts absent")
+    q = subprocess.run([node, str(HERE / "js_table.mjs"), "apply", str(ts)], input=payload, capture_output=True)
+    if q.returncode == 3:
+        return skip(q.stderr.decode().strip() + " (the model-free path needs node 22.18+)")
+    if q.returncode:
+        return check(False, f"js apply failed: {q.stderr.decode()[-500:]}")
+    j = [json.loads(l)["spans"] for l in q.stdout.decode().splitlines()]
+    bad = [(r["id"], got, r["want"]) for r, got in zip(rows, j) if got != r["want"]]
+    for b in bad[:5]:
+        print(f"    {b[0]}: js {b[1]}, want {b[2]}")
+    check(not bad and len(j) == len(rows), f"JS port: {len(rows) - len(bad)}/{len(rows)} rows as expected")
+    summary.append((label, f"{len(rows)} rows, C and JS as expected" if not bad else f"{len(bad)} rows differ"))
+
+
 def test_table_apply(cli, label="table steps"):
     """Model-free parity: the table steps (parse, clip, vote, merge, snapping) of C and JS on the same made-up spans."""
     print(f"[{label}] table steps and grapheme snapping without a model: pii_cli apply vs the npm package's detectTableSpans")
@@ -1153,6 +1184,8 @@ def main():
         test_predict(CLI)
     if want("js"):
         test_js()
+    if want("table") or want("snap"):
+        test_snap_cases(CLI)
     if want("table"):
         test_table_apply(CLI)
         test_table(CLI)
@@ -1168,6 +1201,7 @@ def main():
             test_offsets(ASAN_CLI)
             saved, SIZES = SIZES, ["nano"]
             test_predict(ASAN_CLI, limit=60, label="asan+ubsan predict (nano, 60 rows)")
+            test_snap_cases(ASAN_CLI, label="asan+ubsan snapping cases")
             test_table_apply(ASAN_CLI, label="asan+ubsan table steps")
             test_lists(ASAN_CLI, label="asan+ubsan lists", js=False)
             test_table(ASAN_CLI, sizes=(("nano", "q4"),), label="asan+ubsan table (nano, 40 generated tables)", js=False, n_gen=40)

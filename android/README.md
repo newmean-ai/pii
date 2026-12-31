@@ -12,12 +12,12 @@ device; nothing is sent anywhere.
 ```kotlin
 // build.gradle.kts of the app module
 dependencies {
-    implementation("ai.newmean:pii:1.7.3")
+    implementation("ai.newmean:pii:1.7.4")
 }
 ```
 
 Android 7.0+ (minSdk 24), ABIs `arm64-v8a`, `armeabi-v7a` and `x86_64`. One dependency (kotlinx-coroutines-core); the
-native library adds about 100 KB per ABI to the app. No permissions; add `INTERNET` only to download the model files.
+native library adds 105 to 161 KB per ABI to the app (63 to 80 KB compressed; release 1.7.3). No permissions; add `INTERNET` only to download the model files.
 
 ## Quick start
 
@@ -125,14 +125,18 @@ returns them), `label` and `source` (`MODEL`, `REGEX`, `MODEL_AND_REGEX`, `TABLE
 clusters, so an emoji, flag or combining sequence is masked whole or kept whole. `MASK` writes one mask character per code
 point, like the npm package. By default emoji are taken out of the text the model reads, so the model does not read them as PII (offsets
 still refer to the input; an emoji inside a span splits it); `keepEmoji = true` gives the model the text as given (1.0
-behaviour). By default (`wholeWords`, since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. `wholeWords = false` gives the 1.2 spans. With `strictShortNames = true`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large, short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged. `redactor.version` is the model release (1.1.0); `info().packageVersion`
+behaviour). By default (`wholeWords`, since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). Since 1.7.4 the widening stops before a possessive "'s" (an apostrophe ' or ’ and one s or S that ends the word) for PERSON, PERSON_L2, EMAIL and PHONE: "Kim's car" → "[PERSON]'s car"; other labels and a value too short to be found again on its own keep it ("McDonald's", "St Mary's", "Al's"). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. `wholeWords = false` gives the 1.2 spans. With `strictShortNames = true`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large, short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged. `redactor.version` is the model release (1.1.0); `info().packageVersion`
 is the package version.
+
+The figures of `strictShortNames` above were measured for release 1.3.0.
+
+**Span edges** (since 1.7.4): `redact` and `redactTable` mask a span without what its edges hold that is not part of the value, as the vault learns it: white space, sentence punctuation (not the "." that ends an ORG, "Tiffany & Co."), a bracket or quotation mark whose partner is not in the span, a pair of them around the whole value, and the "b'" of a bytes literal. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". The spans returned and the arguments of a `replace` lambda are the cleaned ones. A SECRET is masked as marked (a password can end with "!"), a DATE_OF_BIRTH keeps the time of a timestamp, a value of one or two characters keeps its punctuation ("I met Al." → "I met [PERSON]"), and an edge never parts a character from its accents or a CR from its LF. `detect`, `detectTable` and `PiiRedactor.applyRedaction` without a vault give and take the spans as the model marked them (after whole words). `allow` is compared with the span after the stop before "'s": with `allow` ["Kim"], "Kim's" stays as written. The model can mark the "'s" as well (in the sentences we tried, nano did at times, small rarely, medium and large in none): it is then masked with the name, and "Kim" in `allow` does not keep it, though an entry "Kim's" can.
 
 **Threads.** `PiiRedactor` is thread-safe: any number of threads or coroutines may call `detect` and `redact` on one
 instance at once (each call has its own scratch memory). They are blocking CPU work: call them from
 `Dispatchers.Default` or a background thread, not the main thread. `close()` waits for running calls. Speed per text on
-one core: about 10 ms (nano) to 15 ms (medium) for a short text and 40 to 60 ms for a paragraph of 130 tokens on Apple M5
-(the C core's numbers; not yet measured on Android phones, which are slower).
+one core: about 10 ms for a short text with medium on Apple M5 Pro (the C core, measured for release 1.5.0; not yet
+measured on Android phones, which are slower).
 
 **R8 / ProGuard.** Nothing to add: the AAR ships its consumer rule, which keeps the JNI class
 `ai.newmean.pii.internal.NativeBridge`.
@@ -210,8 +214,7 @@ redactor.redact(Normalizer.normalize("제주, 박지훈", Normalizer.Form.NFC)).
 
 - `block`: every occurrence of an entry that starts and ends on a word boundary is masked with the entry's label (source
   `BLOCK`), also where the model finds nothing and whatever `labels` enables. A Hangul entry also matches before Korean
-  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly", nor in "Kim's" or "Kim-Lee"
-  (apostrophes and hyphens join words, as in `wholeWords`); in scripts written without spaces any occurrence matches. A
+  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly" or "Kim-Lee" (apostrophes and hyphens join words, as in `wholeWords`), but an entry of PERSON, PERSON_L2, EMAIL or PHONE also matches before a possessive: "Kim's", "Kim’s", "Kim'S" and "Kim’S" give "[PERSON]'s" (since 1.7.4); in scripts written without spaces any occurrence matches. A
   region with a block match takes the block label and is never allowed.
 - `allow`: a span whose whole text is an entry is not masked; with `label`, only spans of that label family (PERSON covers
   PERSON_L2, URL covers URL_L2). The test is on the whole span, so it depends on where the model ends a span: a span
@@ -262,7 +265,7 @@ redactor.redactTable(tsv, TableOptions(delimiter = TableDelimiter.TAB, vote = fa
 
 On survey and form exports, table mode misses many names split into first and last name columns.
 `context = TableContext.HEADER` cuts the misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for
-recall first, use it. Measurements: [repository README](https://github.com/newmean-ai/pii#tables-csv-tsv).
+recall first, use it. Measurements (SDK 1.2): [repository README](https://github.com/newmean-ai/pii#tables-csv-tsv).
 
 ## Development
 

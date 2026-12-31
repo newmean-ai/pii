@@ -8,9 +8,13 @@ A Cloudflare Worker with static assets (`public/`) and a D1 database (`pii-site`
   demo loads the four default model files from `public/demo/models/` (same CDN as the page) and falls back to Hugging Face
   when that fails. `/demo/` (the demo's old address) moves permanently (301) to `/`; the files under `/demo/` are served
   as they are.
-- `/BingSiteAuth.xml` (`public/`): Bing Webmaster Tools ownership check, the same file as on the other newmean.ai sites.
+- Files of the deployment, kept off this public tree: the Bing Webmaster Tools ownership check and the IndexNow key of
+  pii.newmean.ai, both served from the root (the key is public by design: search engines read it from the site to check
+  that a submission comes from the site), and a header rule of the static assets that adds `charset=utf-8` to the
+  `Content-Type` of the HTML pages, `.txt` and `.xml` files they serve. The rule does not reach responses the Worker
+  builds, so `src/worker.ts` sets it for `/`.
 - `/robots.txt`, `/sitemap.xml`, `/llms.txt` (`public/`): every crawler, search engines and AI crawlers alike, may read
-  everything but `/api/`; the sitemap lists `/` and `/results/` (`/mobile-bench/` is `noindex`). `llms.txt` and the English "About"
+  everything but `/api/`; the sitemap lists `/`, `/results/` and the guides (`/mobile-bench/` is `noindex`). `llms.txt` and the English "About"
   paragraph and questions near the end of the demo (`js/playground/index.html`, in the HTML so it reads without JavaScript) state only
   facts of the release on npm and PyPI, taken from the README, with no star or download counts. Check both against the
   README at each release and add what the release publishes.
@@ -24,6 +28,10 @@ A Cloudflare Worker with static assets (`public/`) and a D1 database (`pii-site`
   offers the demo's languages and keeps the choice under the demo's browser key (`pii-demo-lang`). `data.json` is written by
   `training/scripts/results_by_language.py --json`, which also prints the tables of
   `docs/results/models-v1.1-by-language-label.md`; regenerate both together.
+- `/guides/<name>/`: one question, one page (`public/guides/`: static English HTML, no script, no request). Each page has
+  its canonical URL and a `TechArticle` JSON-LD block, and is listed in `sitemap.xml` and `llms.txt`. Its code is the
+  package's real API and was run before the page was added; its sentences say no more than the package README.
+  `/guides/mask-pii-openai-nodejs/`: mask a prompt before calling OpenAI in Node.js and TypeScript, restore the answer.
 - `/api/demo`: the demo's speed numbers. On pii.newmean.ai the demo sends, when the page is hidden or closed, the model size,
   engine and time of each run and model load, the token count of each run, a coarse device class (OS, browser, phone or not, CPU cores, memory),
   the page language, the SDK version, whether the text was one of the samples, where each model load came from (`site` or
@@ -58,6 +66,18 @@ wrangler deploy
 
 `<models dir>` holds local copies of the four Hugging Face model repos (`pii-nano/`, `pii-small/`, `pii-medium/`,
 `pii-large/`). `public/demo/` and `public/mobile-bench/` are build output and stay out of git.
+
+**Telling search engines about a new page (IndexNow).** After a deploy that adds or changes a page, check that the key
+file answers 200 with the key, then submit only the URLs that are new or changed (resubmitting unchanged URLs can be
+read as spam). A 200 or 202 means the submission was accepted; Bing, Yandex and the other IndexNow engines share it.
+
+```bash
+curl -s https://pii.newmean.ai/46183b9c898c89e9d7c8901bbc5ea5e6.txt     # must print the key
+curl -s -X POST https://api.indexnow.org/indexnow -H "Content-Type: application/json; charset=utf-8" -d '{
+  "host": "pii.newmean.ai", "key": "46183b9c898c89e9d7c8901bbc5ea5e6",
+  "keyLocation": "https://pii.newmean.ai/46183b9c898c89e9d7c8901bbc5ea5e6.txt",
+  "urlList": ["https://pii.newmean.ai/guides/mask-pii-openai-nodejs/", "https://pii.newmean.ai/sitemap.xml"]}' -w "%{http_code}\n"
+```
 
 Read the stored runs:
 

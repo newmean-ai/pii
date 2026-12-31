@@ -1,5 +1,5 @@
 {
- "about": "EQ3 of the 1.7.3 release standard: the fixed subset of the differential cases (python/tests/eq3_cases.py and js/test/eq3-cases.ts generate them; every k-th case) with what BASE172 (the commit public 1.7.2 was built from) returned or sent, the sha256 of its vault afterwards and what it restored, in npm (the plain vault API and the AI SDK middleware) and in Python (the plain vault API and the LangChain middleware). Both test suites generate the cases, check the digests and require the same records. Written by training/scripts/sdk_checks/eq3_subset.py from eq3_record runs on BASE172.",
+ "about": "EQ3 of the 1.7.3 release standard: the fixed subset of the differential cases (python/tests/eq3_cases.py and js/test/eq3-cases.ts generate them; every k-th case) with what BASE172 (the commit public 1.7.2 was built from) returned or sent, the sha256 of its vault afterwards and what it restored, in npm (the plain vault API and the AI SDK middleware) and in Python (the plain vault API and the LangChain middleware). Both test suites generate the cases, check the digests and require the same records. Written by a script of the private release gate from its runs on BASE172.",
  "base": "fccc60e7283842807cbbd73ecddd9745a8bc9e4e",
  "seed": 1730,
  "per_family": 1720,

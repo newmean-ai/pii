@@ -26,6 +26,7 @@
 //! the marks, variation selectors and joiners right after it, so that it never ends inside a grapheme cluster.
 use std::collections::{HashMap, HashSet};
 
+use crate::edge_tables::{EDGE_EXTEND, EDGE_EXTEND_LETTERS, EDGE_PREPEND};
 use crate::types::{Label, Source, Span};
 use crate::word_ranges::{MARK_RANGES, WORD_RANGES};
 
@@ -516,6 +517,69 @@ fn stamp(v: &[u8]) -> bool {
     v.len() >= 12 && (0..4).all(d) && v[4] == b'-' && d(5) && d(6) && v[7] == b'-' && d(8) && d(9) && matches!(v[10], b'T' | b't') && d(11)
 }
 
+/// Grapheme_Cluster_Break Extend, ZWJ or SpacingMark (edge_tables.rs, Unicode 17.0): joins the character before it.
+fn cluster_extend(c: char) -> bool {
+    in_ranges(EDGE_EXTEND, c)
+}
+
+/// The controls among the characters the cleaner peels: no mark joins them (GB4, GB5).
+fn edge_control(c: char) -> bool {
+    matches!(c as u32, 0x9..=0xD | 0x85 | 0x2028 | 0x2029)
+}
+
+/// Rule R3 of the span-edge note (issue #5): the end of the cluster at `a`
+/// (before `b`) when the cleaner may peel it whole (CR LF, or the rest of it Extend, ZWJ or SpacingMark characters none of
+/// which is a letter), else `None`.
+fn left_cluster(text: &str, a: usize, b: usize) -> Option<usize> {
+    let mut it = text[a..b].chars();
+    let c = it.next()?;
+    if c == '\r' && text[a + 1..b].starts_with('\n') {
+        return Some(a + 2);
+    }
+    let mut e = a + c.len_utf8();
+    if edge_control(c) {
+        return Some(e);
+    }
+    for x in it {
+        if !cluster_extend(x) {
+            break;
+        }
+        if EDGE_EXTEND_LETTERS.contains(&(x as u32)) {
+            return None;
+        }
+        e += x.len_utf8();
+    }
+    Some(e)
+}
+
+/// The start of the cluster that ends at `b` (after `a`) when the cleaner may peel it whole, else `None`; and where the
+/// walk back over the cluster's marks stopped (the result does not depend on `a` while that place is after `a`).
+fn right_cluster(text: &str, a: usize, b: usize) -> (Option<usize>, usize) {
+    let mut it = text[a..b].char_indices().rev().map(|(i, c)| (a + i, c));
+    let Some((mut s, mut c)) = it.next() else { return (None, a) };
+    if c == '\n' && s > a && text.as_bytes()[s - 1] == b'\r' {
+        return (Some(s - 1), s - 1);
+    }
+    let mut letter = false;
+    while s > a && cluster_extend(c) {
+        letter |= EDGE_EXTEND_LETTERS.contains(&(c as u32));
+        match it.next() {
+            Some(x) => (s, c) = x,
+            None => return (None, a),
+        }
+    }
+    if letter || cluster_extend(c) {
+        return (None, s);
+    }
+    if edge_control(c) && s + c.len_utf8() < b {
+        return (None, s); // a control takes no mark: the cluster at the edge is the marks alone
+    }
+    if s > a && text[a..s].chars().next_back().is_some_and(|p| in_ranges(EDGE_PREPEND, p)) {
+        return (None, s);
+    }
+    (Some(s), s)
+}
+
 /// `[start, end)` (bytes) of `text`, a span a detector found with `label`, without what its edges hold that is not part
 /// of the value: a model can mark "Kim Minsu." at the end of a sentence, an address with the " (" after it, a name with
 /// the quotation marks around it or a bytes literal's "b'", and the vault would learn that as the value. At either edge
@@ -526,9 +590,15 @@ fn stamp(v: &[u8]) -> bool {
 /// the "b'" of a Python bytes literal at the start. A date of birth that goes on into the time of its ISO timestamp
 /// ("1990-01-02T00") is cut at the date, the edge where the vault finds a known date in a timestamp. A bracket whose
 /// partner is inside stays ("(02) 1234-5678"). `None` when nothing but white space and punctuation is left; the span
-/// without its white space when what is left is too short to be found again ([`findable`]). One pass over the span (the
-/// bracket partners in a vector): time in proportion to its length. The same in every package.
-fn value_edges(text: &str, start: usize, end: usize, label: Label) -> Option<(usize, usize)> {
+/// without its white space when what is left is too short to be found again ([`findable`]). Every edge is a grapheme
+/// cluster boundary (R3): a cluster at an edge goes whole or stays whole ("!" with a combining accent before "Alice" goes
+/// with its accent; CR LF goes as one). `plain` (the plain masking paths, rule R1 of the span-edge note): a SECRET span
+/// is not cleaned at all (x2) and the timestamp cut is not made (x1). One pass over the span (the bracket partners in a
+/// vector): time in proportion to its length. The same in every package.
+fn value_edges(text: &str, start: usize, end: usize, label: Label, plain: bool) -> Option<(usize, usize)> {
+    if plain && label == Label::Secret {
+        return Some((start, end));
+    }
     // the partner of each bracket in the span (one pass: a stack for each kind of bracket), and how many of each straight
     // quotation mark the span holds, kept as its edges go
     let mut partner = vec![usize::MAX; end - start]; // (at i - start; usize::MAX: none)
@@ -549,59 +619,88 @@ fn value_edges(text: &str, start: usize, end: usize, label: Label) -> Option<(us
     }
     let quote = |quotes: &HashMap<char, usize>, c: char| if EDGE_QUOTE.contains(&(c as u32)) { quotes.get(&c).copied().unwrap_or(0) } else { 0 };
     let space = |c: &char| EDGE_SPACE.contains(&(*c as u32));
+    let at = |i: usize| text[i..].chars().next().unwrap_or('\0');
     let (mut a, mut b) = (start, end);
-    while let Some(c) = text[a..b].chars().next_back().filter(space) {
-        b -= c.len_utf8();
+    // (right_cluster kept for one b while its walk stopped after a: a long run of marks at the right edge is walked once,
+    // however many characters the left edge loses, so the time stays in proportion to the span's length)
+    let mut memo: (usize, Option<usize>, usize) = (usize::MAX, None, 0);
+    let mut right = |a: usize, b: usize| {
+        if memo.0 != b || memo.2 <= a {
+            let (r, stop) = right_cluster(text, a, b);
+            memo = (b, r, stop);
+        }
+        memo.1
+    };
+    // (the first character of the cluster at each edge, when that cluster may go whole; None when it stays)
+    while a < b {
+        match right(a, b) {
+            Some(s) if space(&at(s)) => b = s,
+            _ => break,
+        }
     }
-    while let Some(c) = text[a..b].chars().next().filter(space) {
-        a += c.len_utf8();
+    while a < b {
+        match left_cluster(text, a, b) {
+            Some(e) if space(&at(a)) => a = e,
+            _ => break,
+        }
     }
     let (ws, we) = (a, b);
     while a < b && label != Label::Secret {
-        let last = text[a..b].chars().next_back().unwrap_or(' ');
-        let at_last = b - last.len_utf8();
-        if space(&last)
-            || (EDGE_STOP.contains(&(last as u32)) && !(last == '.' && label == Label::Org))
-            || opens(last) // a bracket that opens at the end
-            || (opener_of(last).is_some() && !(partner[at_last - start] != usize::MAX && partner[at_last - start] >= a)) // one that closes what the span does not open
-            || quote(&quotes, last) == 1
-        {
-            quotes.remove(&last);
-            b = at_last;
-            continue;
+        let s = right(a, b);
+        if let Some(s) = s {
+            let last = at(s);
+            if space(&last)
+                || (EDGE_STOP.contains(&(last as u32)) && !(last == '.' && label == Label::Org))
+                || opens(last) // a bracket that opens at the end
+                || (opener_of(last).is_some() && !(partner[s - start] != usize::MAX && partner[s - start] >= a)) // one that closes what the span does not open
+                || quote(&quotes, last) == 1
+            {
+                quotes.remove(&last);
+                b = s;
+                continue;
+            }
         }
-        let first = text[a..b].chars().next().unwrap_or(' ');
-        if space(&first)
-            || (EDGE_STOP.contains(&(first as u32)) && first != '.')
-            || opener_of(first).is_some() // a bracket that closes at the start
-            || (opens(first) && partner[a - start] >= b) // one that opens what the span does not close (usize::MAX: none)
-            || quote(&quotes, first) == 1
-        {
-            quotes.remove(&first);
-            a += first.len_utf8();
-            continue;
+        let e = left_cluster(text, a, b);
+        let first = if e.is_some() { at(a) } else { '\u{FFFF}' };
+        if let Some(e) = e {
+            if space(&first)
+                || (EDGE_STOP.contains(&(first as u32)) && first != '.')
+                || opener_of(first).is_some() // a bracket that closes at the start
+                || (opens(first) && partner[a - start] >= b) // one that opens what the span does not close (usize::MAX: none)
+                || quote(&quotes, first) == 1
+            {
+                quotes.remove(&first);
+                a = e;
+                continue;
+            }
+            // a pair around all the rest
+            if let Some(s) = s {
+                let last = at(s);
+                if e <= s && ((opens(first) && partner[a - start] == s) || (last == first && quote(&quotes, first) == 2)) {
+                    quotes.remove(&first);
+                    a = e;
+                    b = s;
+                    continue;
+                }
+            }
         }
-        // a pair around all the rest
-        if at_last > a && ((opens(first) && partner[a - start] == at_last) || (last == first && quote(&quotes, first) == 2)) {
-            quotes.remove(&first);
-            a += first.len_utf8();
-            b = at_last;
-            continue;
-        }
-        // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'")
+        // the "b'" of a Python bytes literal (not a "b" at the end of a word: "Bob'"); the "b" is a cluster of its own and
+        // the quotation mark's cluster goes whole
         let q = text[a..b].chars().nth(1).filter(|q| EDGE_QUOTE.contains(&(*q as u32)));
         if let (Some(q), 'b') = (q, first) {
             if !text[..a].chars().next_back().is_some_and(is_word) {
-                if let Some(k) = quotes.get_mut(&q) {
-                    *k -= 1;
+                if let Some(qe) = left_cluster(text, a + 1, b) {
+                    if let Some(k) = quotes.get_mut(&q) {
+                        *k -= 1;
+                    }
+                    a = qe;
+                    continue;
                 }
-                a += 2;
-                continue;
             }
         }
         break;
     }
-    if label == Label::DateOfBirth && b - a > 11 && stamp(&text.as_bytes()[a..b]) {
+    if !plain && label == Label::DateOfBirth && b - a > 11 && stamp(&text.as_bytes()[a..b]) {
         b = a + 10;
     }
     if a >= b {
@@ -615,15 +714,16 @@ fn value_edges(text: &str, start: usize, end: usize, label: Label) -> Option<(us
 }
 
 /// `spans` of `text` with [`value_edges`], for the vault to learn; a span with nothing left is left out. A block-list
-/// span (its entry is exact) and a known value's span stay as they are.
-fn value_spans(text: &str, spans: Vec<Span>) -> Vec<Span> {
+/// span (its entry is exact) and a known value's span stay as they are. `plain`: the cleaning of the plain masking paths
+/// ([`plain_spans`]).
+fn value_spans_with(text: &str, spans: Vec<Span>, plain: bool) -> Vec<Span> {
     spans
         .into_iter()
         .filter_map(|s| {
             if matches!(s.source, Source::Block | Source::Vault) || s.start >= s.end || text.get(s.start..s.end).is_none() {
                 return Some(s);
             }
-            let (a, b) = value_edges(text, s.start, s.end, s.label)?;
+            let (a, b) = value_edges(text, s.start, s.end, s.label, plain)?;
             if (a, b) == (s.start, s.end) {
                 return Some(s);
             }
@@ -639,6 +739,18 @@ fn value_spans(text: &str, spans: Vec<Span>) -> Vec<Span> {
             })
         })
         .collect()
+}
+
+/// `spans` of `text` with [`value_edges`], for the vault to learn.
+fn value_spans(text: &str, spans: Vec<Span>) -> Vec<Span> {
+    value_spans_with(text, spans, false)
+}
+
+/// The spans the plain masking paths mask (rule R1 of the span-edge note): [`value_spans`] without the timestamp cut
+/// (x1) and with a SECRET span as it was marked (x2); a block-list span stays as marked, a span with nothing left is
+/// dropped and a value too short to be found again keeps its punctuation (the short fallback).
+pub(crate) fn plain_spans(text: &str, spans: Vec<Span>) -> Vec<Span> {
+    value_spans_with(text, spans, true)
 }
 
 /// A number as JSON writes one, with a sign in front or without ("4524", "-4.524e3", "+8210"; not "04524"): what an
@@ -1369,5 +1481,181 @@ pub fn redact_with_vault(text: &str, found: Vec<Span>, vault: &mut Vault) -> (St
         }
         spans = next;
         out = apply_spans_vault(text, &spans, vault);
+    }
+}
+
+#[cfg(test)]
+mod span_edge_tests {
+    //! Issue #5, span edges (the span-edge note): the shared fixed-span cases of
+    //! criterion 2 (python/tests/span_edge_cases.json), run at the span-helper level; skipped when the crate is built
+    //! outside the repository.
+    use super::{plain_spans, value_spans};
+    use crate::types::{Label, Source, Span};
+    use std::path::Path;
+
+    fn span(text: &str, cs: usize, ce: usize, label: Label, source: Source) -> Span {
+        let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
+        let (start, end) = (byte(cs), byte(ce));
+        Span {
+            start,
+            end,
+            char_start: cs,
+            char_end: ce,
+            utf16_start: text[..start].encode_utf16().count(),
+            utf16_end: text[..end].encode_utf16().count(),
+            label,
+            source,
+        }
+    }
+
+    #[test]
+    fn shared_cases() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/tests/span_edge_cases.json");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            eprintln!("skipped: no {}", path.display());
+            return;
+        };
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let cases = doc["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 14000);
+        let mut bad = Vec::new();
+        for c in cases {
+            let text = c["text"].as_str().unwrap();
+            let label: Label = c["label"].as_str().unwrap().parse().unwrap();
+            let source = match c["source"].as_str().unwrap() {
+                "model" | "regex" => Source::Model, // (Rust has no pattern layer: a pattern span is cleaned as a model span)
+                "table" => Source::Table,
+                "block" => Source::Block,
+                _ => Source::Vault,
+            };
+            let s = span(text, c["start"].as_u64().unwrap() as usize, c["end"].as_u64().unwrap() as usize, label, source);
+            for (mode, got) in [("vault", value_spans(text, vec![s.clone()])), ("plain", plain_spans(text, vec![s.clone()]))] {
+                let g = got.first().map(|x| vec![x.char_start as u64, x.char_end as u64]);
+                let want = c[mode].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>());
+                if g != want {
+                    bad.push(format!("{} {mode}: {g:?} want {want:?}", c["id"]));
+                }
+                if let Some(x) = got.first() {
+                    let check = span(text, x.char_start, x.char_end, label, source);
+                    if (check.start, check.end, check.utf16_start, check.utf16_end) != (x.start, x.end, x.utf16_start, x.utf16_end) {
+                        bad.push(format!("{} {mode}: offsets disagree", c["id"]));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{:?}", &bad[..bad.len().min(10)]);
+    }
+
+    /// Criterion 1 with a real model (nano, PII_MODELS): `redact`, `redact_with` and `redact_table` mask, return and pass
+    /// the cleaned spans.
+    #[test]
+    fn entry_points_with_a_model() {
+        let Some(root) = std::env::var_os("PII_MODELS") else {
+            eprintln!("skipped: no PII_MODELS");
+            return;
+        };
+        let dir = std::path::PathBuf::from(root).join("pii-nano");
+        if !dir.join("tokenizer.web.json").is_file() {
+            eprintln!("skipped: no nano model in {}", dir.display());
+            return;
+        }
+        let r = crate::Redactor::builder().size(crate::Size::Nano).model_dir(&dir).build().unwrap();
+        for text in [
+            "He lives at 12 Main St.",
+            "The claim (CLM-IND-98271) was filed.",
+            "Born on 1990-01-02.",
+            "Kim's car. Kim\u{2019}s car.",
+            "Call Maria Lopez at 010-1234-5678.",
+            "Email kim@example.com, please.",
+            "My password is hunter2!",
+            "I met Al.",
+        ] {
+            let out = r.redact(text, crate::Mode::Tag).unwrap();
+            assert_eq!(out.spans, plain_spans(text, r.detect(text).unwrap()), "{text}");
+            assert_eq!(plain_spans(text, out.spans.clone()), out.spans, "{text}");
+            assert_eq!(out.text, crate::apply_redaction(text, &out.spans, crate::Mode::Tag), "{text}");
+            let mut seen = Vec::new();
+            r.redact_with(text, |s, orig| {
+                seen.push((s.clone(), orig.to_string()));
+                "<X>".to_string()
+            })
+            .unwrap();
+            assert_eq!(seen, out.spans.iter().map(|s| (s.clone(), text[s.start..s.end].to_string())).collect::<Vec<_>>(), "{text}");
+        }
+        let csv = "name,address\nKim Minsu,12 Main St.\nLee Jiwon,3 Oak Ave.\n";
+        let t = r.redact_table(csv, crate::Mode::Tag, &crate::TableOptions::default()).unwrap();
+        assert_eq!(t.spans, plain_spans(csv, r.detect_table(csv, &crate::TableOptions::default()).unwrap()));
+    }
+
+    #[test]
+    fn expected_outputs() {
+        let text = "!\u{301}Alice";
+        let s = span(text, 0, 7, Label::Person, Source::Model);
+        assert_eq!(crate::apply_redaction(text, &plain_spans(text, vec![s.clone()]), crate::Mode::Tag), "!\u{301}[PERSON]");
+        let crlf = "Kim\r\nLee";
+        let s = span(crlf, 0, 5, Label::Person, Source::Model);
+        assert_eq!(crate::apply_redaction(crlf, &plain_spans(crlf, vec![s.clone()]), crate::Mode::Tag), "[PERSON]\r\nLee");
+        let pw = "pw: \" hunter2 \"";
+        let s = span(pw, 5, 14, Label::Secret, Source::Model);
+        assert_eq!(crate::apply_redaction(pw, &plain_spans(pw, vec![s.clone()]), crate::Mode::Tag), "pw: \"[SECRET]\"");
+    }
+}
+
+#[cfg(test)]
+mod span_edge_growth {
+    //! Doubling tests of the span-edge cleaner (criterion 6 of the span-edge note (issue #5)): n,
+    //! 2n and 4n, each the fastest of five runs; a doubling that costs more than three times as much fails. A span with n
+    //! unpaired brackets before a name that ends in n combining marks, and n spans with a full stop. PII_SKIP_TIMING=1
+    //! skips them (they run alone in the timing phase).
+    use super::{plain_spans, value_spans};
+    use crate::types::{Label, Source, Span};
+    use std::time::Instant;
+
+    fn span(text: &str, start: usize, end: usize) -> Span {
+        let chars = |b: usize| text[..b].chars().count();
+        let units = |b: usize| text[..b].encode_utf16().count();
+        Span { start, end, char_start: chars(start), char_end: chars(end), utf16_start: units(start), utf16_end: units(end), label: Label::Person, source: Source::Model }
+    }
+
+    fn grows(name: &str, n: usize, make: impl Fn(usize) -> Box<dyn Fn()>) {
+        if std::env::var("PII_SKIP_TIMING").as_deref() == Ok("1") {
+            eprintln!("skipped (PII_SKIP_TIMING=1): {name}");
+            return;
+        }
+        make(n)();
+        let t: Vec<f64> = [n, 2 * n, 4 * n]
+            .iter()
+            .map(|&k| {
+                let f = make(k);
+                (0..5).map(|_| { let t0 = Instant::now(); f(); t0.elapsed().as_secs_f64() * 1e3 }).fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        let ratios = [t[1] / t[0], t[2] / t[1]];
+        let line = format!("{name}: n {n}/{}/{}, ms {t:.2?}, ratios {ratios:.2?}", 2 * n, 4 * n);
+        eprintln!("{line}");
+        assert!(ratios.iter().all(|&r| r <= 3.0), "{line}");
+    }
+
+    #[test]
+    fn growth_long_spans() {
+        grows("long span, unpaired brackets and a long cluster", 20000, |n| {
+            let text = "(".repeat(n) + "Alice" + &"\u{301}".repeat(n);
+            let s = span(&text, 0, text.len());
+            Box::new(move || {
+                let _ = value_spans(&text, vec![s.clone()]);
+                let _ = plain_spans(&text, vec![s.clone()]);
+            })
+        });
+    }
+
+    #[test]
+    fn growth_many_spans() {
+        grows("many spans with a full stop", 4000, |n| {
+            let text = vec!["Kim Minsu."; n].join(" ");
+            let spans: Vec<Span> = (0..n).map(|i| span(&text, i * 11, i * 11 + 10)).collect();
+            Box::new(move || {
+                let _ = plain_spans(&text, spans.clone());
+            })
+        });
     }
 }

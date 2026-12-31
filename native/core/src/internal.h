@@ -139,6 +139,9 @@ typedef struct {
   // entry index) of its matches; kept unchanged by copying, clipping, widening and snapping.
   size_t key_start;
   uint32_t key_len, key_index;
+  // 1: the end is widened over a possessive "'s" as in 1.7.2 whatever the label (rule R2 of the span-edge note: the span
+  // holds a SECRET span or a block region that 1.7.2 matched too, whose coverage overlap resolution keeps)
+  uint8_t keep;
 } pii_cspan;
 // Model and extra spans (sorted in place) -> masking regions in out (capacity n); returns the count. Overlapping model
 // spans rank by length in UTF-16 units (u16: the text's n + 1 UTF-16 offsets; NULL counts code points). Exposed for tests.
@@ -189,6 +192,16 @@ int pii_hangul(uint32_t c);
 int pii_joiner(uint32_t c);   // apostrophes and hyphens join two words
 int pii_same_word(uint32_t c, int hangul);
 int pii_particles_only(const uint32_t *cp, size_t n);
+// Rules R2 and R4 of the span-edge note (issue #5): PERSON, PERSON_L2, EMAIL and
+// PHONE stop before a possessive "'s".
+int pii_clitic_label(int label);
+// cp[e, limit) starts with an apostrophe (' or U+2019) and one ASCII "s" or "S" that ends the word.
+int pii_clitic_at(const uint32_t *cp, size_t e, size_t limit);
+// The edge cleaner of the vault paths (valueEdges of js/src/vault.ts): [*a, *b) of cp[start, end) without what its edges hold
+// that is not part of the value; 0 when nothing is left, -1 without memory. Exposed for tests.
+int pii_value_edges(const uint32_t *cp, size_t n, size_t start, size_t end, int label, size_t *a, size_t *b);
+// Rule R2: the value the vault would learn from cp[start, end) with label exists and is long enough to be found again.
+int pii_clitic_stem(const uint32_t *cp, size_t n, size_t start, size_t end, int label);
 extern const size_t pii_max_particle_run;  // PII_MAX_PARTICLE_RUN of word_tables.h: longer rests are never particles only
 // Block-key order: start ascending, then length descending, then entry index ascending (a before b).
 int pii_key_less(const pii_cspan *a, const pii_cspan *b);

@@ -1,10 +1,10 @@
 // The EQ3 differential cases of the 1.7.3 release standard (section 3.2): the generator of python/tests/eq3_cases.py,
 // written the same way with the same seeded random numbers, so that both packages read the same cases (both test
-// suites assert the same digest, python/tests/eq3_digest.json). See that file for the cases, segments, entries and
-// families. Also the npm runner and check (b) (python/tests/eq3_run.py for Python): run() gives what the entry returned
-// or sent and the record that check (a) compares with the tree of BASE172; check() is check (b).
-// Only erasable TypeScript, and no import from ../src: training/scripts/sdk_checks/eq3_record.mjs runs this file with
-// Node's type stripping against another tree's js/dist (`lib`).
+// suites assert the same digest, the "digest" of python/tests/vault_eq3_base172.json). See python/tests/eq3_cases.py for
+// the cases, segments, entries and families. Also the npm runner and check (b) (python/tests/eq3_run.py for Python):
+// run() gives what the entry returned or sent and the record that check (a) compares with the tree of BASE172; check()
+// is check (b). Only erasable TypeScript, and no import from ../src: the private release gate runs this file with Node's
+// type stripping against another tree's js/dist (`lib`).
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 

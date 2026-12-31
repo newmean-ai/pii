@@ -8,7 +8,7 @@ options and spans as the npm package [`@newmean-ai/pii`](https://www.npmjs.com/p
 
 ```yaml
 dependencies:
-  newmean_pii: ^1.7.3
+  newmean_pii: ^1.7.4
 ```
 
 ```dart
@@ -114,12 +114,15 @@ modelFile(size, file)          // published path, size and SHA-256 of 'q4', 'q4e
   `"model"`, `"regex"`, `"model+regex"`, `"table"` or `"block"`. `mask` writes one mask character per code point.
 - **Emoji**: by default emoji are taken out of the text the model reads, so the model does not read them as PII; offsets still refer to the
   input, and an emoji inside a span splits it in two. `keepEmoji: true` gives the model the text as given (1.0 behaviour).
-- **Whole words**: by default (since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. `wholeWords: false` gives the 1.2 spans.
+- **Whole words**: by default (since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). Since 1.7.4 the widening stops before a possessive "'s" (an apostrophe ' or ’ and one s or S that ends the word) for PERSON, PERSON_L2, EMAIL and PHONE: "Kim's car" → "[PERSON]'s car"; other labels and a value too short to be found again on its own keep it ("McDonald's", "St Mary's", "Al's"). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. `wholeWords: false` gives the 1.2 spans.
+
+- **Span edges** (since 1.7.4): `redact` and `redactTable` mask a span without what its edges hold that is not part of the value, as the vault learns it: white space, sentence punctuation (not the "." that ends an ORG, "Tiffany & Co."), a bracket or quotation mark whose partner is not in the span, a pair of them around the whole value, and the "b'" of a bytes literal. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". The spans returned and the arguments of `replace` are the cleaned ones. A SECRET is masked as marked (a password can end with "!"), a DATE_OF_BIRTH keeps the time of a timestamp, a value of one or two characters keeps its punctuation ("I met Al." → "I met [PERSON]"), and an edge never parts a character from its accents or a CR from its LF. `detect`, `detectTable` and `applyRedaction` give and take the spans as the model marked them (after whole words). `allow` is compared with the span after the stop before "'s": with `allow` ["Kim"], "Kim's" stays as written. The model can mark the "'s" as well (in the sentences we tried, nano did at times, small rarely, medium and large in none): it is then masked with the name, and "Kim" in `allow` does not keep it, though an entry "Kim's" can.
 - **Short values**: with `strictShortNames: true`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large, short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged.
+  These figures were measured for release 1.3.0.
 - **Versions**: `pii.version` is the model release (1.1.0); `pii.info.packageVersion` (= `nativeVersion`) is the package
   version.
 - **Isolates**: `detect` and `redact` run the model in a background isolate (`Isolate.run`), so the UI never blocks; the
-  overhead is about 0.5 ms per call. One loaded model is shared by all calls and calls may overlap: several `detect`
+  overhead per call is small. One loaded model is shared by all calls and calls may overlap: several `detect`
   calls at once run in parallel on different cores. Inside your own background isolate, `detectSync` avoids the hop.
 - **Memory**: a loaded model takes about the size of its file plus the tokenizer; `dispose()` frees it and the lists after
   running calls finish (otherwise they are freed when the object is garbage collected).
@@ -192,8 +195,7 @@ final r = await pii.redact('제주, 박지훈');  // NFC text
 
 - `block`: every occurrence of an entry that starts and ends on a word boundary is masked with the entry's label (source
   `"block"`), also where the model finds nothing and whatever `labels` enables. A Hangul entry also matches before Korean
-  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly", nor in "Kim's" or "Kim-Lee"
-  (apostrophes and hyphens join words, as in `wholeWords`); in scripts written without spaces any occurrence matches. A
+  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly" or "Kim-Lee" (apostrophes and hyphens join words, as in `wholeWords`), but an entry of PERSON, PERSON_L2, EMAIL or PHONE also matches before a possessive: "Kim's", "Kim’s", "Kim'S" and "Kim’S" give "[PERSON]'s" (since 1.7.4); in scripts written without spaces any occurrence matches. A
   region with a block match takes the block label and is never allowed.
 - `allow`: a span whose whole text is an entry is not masked; with `label`, only spans of that label family (PERSON covers
   PERSON_L2, URL covers URL_L2). The test is on the whole span, so it depends on where the model ends a span: a span
@@ -244,21 +246,20 @@ await pii.redactTable(tsv, delimiter: '\t', vote: false, mode: RedactMode.mask);
 ```
 
 On survey and form exports, table mode misses many names split into first and last name columns. `context: 'header'` cuts
-the misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements:
+the misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements (SDK 1.2):
 [repository README](https://github.com/newmean-ai/pii#tables-csv-tsv).
 
 ## Results
 
 Through this package, spans equal the Python evaluator's on the same model files (412 validation texts per run, the
-parity test of the npm package): 412/412 for large, medium and small (q4 and q4e), nano q4e and medium q4e at
-sensitivity 0.5; 410/412 for nano q4 at sensitivity 0 and −1. In the two differing rows the evaluator reports two
-overlapping spans with different labels, which `detect` merges into one region, as the npm package does. On 151
+parity test of the npm package; measured on macOS at release 1.7.3): 412/412 for large q4e and for medium q4e at
+sensitivity 0.5; 411/412 for large q4, medium (q4 and q4e) and small (q4 and q4e); 410/412 for nano q4, 409/412 for
+nano q4e and 408/412 for nano q4 at sensitivity −1. In each differing row a span of the evaluator starts or ends inside
+a grapheme cluster (in Bengali, in Telugu, or in the script of Hindi and Marathi), and `detect` widens it to the whole cluster, as the npm package does. On
 synthetic texts with emoji, flags, combining marks, CRLF, NUL and lone surrogates mixed in (nano and medium, with and
-without `regex`), spans, sources and all three redaction modes equal the npm package's in all 604 cases.
+without `regex`), spans, sources and all three redaction modes equalled the npm package's at release 1.0.0.
 
-Speed on Apple M5 Pro (macOS), one call at a time, a one-sentence text: nano about 11 ms, medium about 16 ms per `detect`
-(the background isolate adds about 0.5 ms). Loading from a folder, SHA-256 checks included: nano 40 ms, medium 110 ms,
-large 145 ms. Phones are slower; see the technical report for phone measurements of the web package.
+Phones are slower than a laptop; see the technical report for phone measurements of the web package.
 
 Accuracy across 54 languages and against other detectors: the
 [repository README](https://github.com/newmean-ai/pii#results) and the technical report; weekly scores on the

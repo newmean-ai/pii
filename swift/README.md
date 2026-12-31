@@ -13,11 +13,11 @@ Swift Package Manager: in Xcode, File › Add Package Dependencies… › `https
 `NewmeanPII`. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/newmean-ai/pii", from: "1.7.3"),
+.package(url: "https://github.com/newmean-ai/pii", from: "1.7.4"),
 // target: .product(name: "NewmeanPII", package: "pii")
 ```
 
-iOS 15+, macOS 12+. No dependencies; the package adds a few hundred KB of code to the app.
+iOS 15+, macOS 12+. No dependencies; the package adds about 395 KB of code to an app (a stripped arm64 release build on macOS, release 1.7.3).
 
 ## Quick start
 
@@ -106,20 +106,20 @@ implements it), so an emoji, flag or combining sequence is masked whole or kept 
 `text.unicodeScalars[span.range]` or `utf16Range`, as `redact` does. `.mask` writes one mask character per Unicode scalar,
 like the npm package. By default emoji are taken out of the text the model reads, so the model does not read them as PII (offsets still refer
 to the input; an emoji inside a span splits it); `keepEmoji: true` gives the model the text as given (1.0 behaviour).
-By default (`wholeWords`, since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. `wholeWords: false` gives the 1.2 spans. With `strictShortNames: true`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large, short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged. `redactor.version` is the model release (1.1.0); `redactor.info` adds the package
+By default (`wholeWords`, since 1.3.0), a span that starts or ends inside a word is widened to the whole word ("R23" → `[ID_NUMBER]`, not `[ID_NUMBER]23`); letters of scripts written without spaces (Chinese, Japanese, Thai, Khmer, …) never extend a span, and a word ends where Hangul meets digits or Latin letters (「010-1234-5678입니다」 → `[PHONE]입니다`), and Korean particles after a Hangul span are left as they are (「홍길동님께」 → `[PERSON]님께`). Since 1.7.4 the widening stops before a possessive "'s" (an apostrophe ' or ’ and one s or S that ends the word) for PERSON, PERSON_L2, EMAIL and PHONE: "Kim's car" → "[PERSON]'s car"; other labels and a value too short to be found again on its own keep it ("McDonald's", "St Mary's", "Al's"). It changes where a span ends, not what is masked: a short value the model misreads as a name, such as 「경기도」, becomes `[PERSON]` rather than `[PERSON]기도`; `strictShortNames` leaves such values alone. `wholeWords: false` gives the 1.2 spans. With `strictShortNames: true`, a text the model reads as at most 8 tokens (a survey answer, a table cell) needs stronger evidence to be read as a person's name: 「경기」, 「남성」 and 「네이버」 are left alone, while 「김민지」 and "Maria Lopez" are still found. With large, short survey items without personal information are masked 4.3% of the time instead of 7.9%, and 96.5% of lone names are found instead of 98.9%. Longer texts are unchanged. `redactor.version` is the model release (1.1.0); `redactor.info` adds the package
 version (`PIIRedactor.packageVersion`), size, variant, the two checked model files (`PIIModelFile`: path, bytes, SHA-256)
-and the lists (`PIIListsInfo`, see Lists).
+and the lists (`PIIListsInfo`, see Lists). The figures of `strictShortNames` above were measured for release 1.3.0.
+
+**Span edges** (since 1.7.4): `redact` and `redactTable` mask a span without what its edges hold that is not part of the value, as the vault learns it: white space, sentence punctuation (not the "." that ends an ORG, "Tiffany & Co."), a bracket or quotation mark whose partner is not in the span, a pair of them around the whole value, and the "b'" of a bytes literal. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". The spans returned and those a `.custom` replacement gets are the cleaned ones. A SECRET is masked as marked (a password can end with "!"), a DATE_OF_BIRTH keeps the time of a timestamp, a value of one or two characters keeps its punctuation ("I met Al." → "I met [PERSON]"), and an edge never parts a character from its accents or a CR from its LF. `detect`, `detectTable` and `PIIRedactor.applyRedaction(to:spans:mode:)` give and take the spans as the model marked them (after whole words). `allow` is compared with the span after the stop before "'s": with `allow` ["Kim"], "Kim's" stays as written. The model can mark the "'s" as well (in the sentences we tried, nano did at times, small rarely, medium and large in none): it is then masked with the name, and "Kim" in `allow` does not keep it, though an entry "Kim's" can.
 
 **Threads.** `PIIRedactor` is `Sendable` and needs no locking: any number of tasks may call `detect` on one instance at
 once. The async methods run the model on a detached task, never on the caller's actor, so calling them from the main
 actor keeps the UI responsive. Synchronous `detect` and `redact` overloads (used from non-async code, and by Swift from
-top-level code in `main.swift`) block the calling thread. Speed per text on one core: about 10 ms (nano) to 15 ms
-(medium) for a short text and 40 to 60 ms for a paragraph of 130 tokens on Apple M5 Pro (the C core's numbers; phones are
-slower).
+top-level code in `main.swift`) block the calling thread. Speed per text on one core: about 10 ms for a
+short text with medium on Apple M5 Pro (the C core, measured for release 1.5.0; phones are slower).
 
 **Debug builds are slow.** Xcode compiles package C code without optimization in the Debug configuration, which makes
-the model about 18 times slower (about 350 ms instead of 19 ms for a short text with medium on Apple M5 Pro). Measure
-speed in a Release build; Release compiles the core at `-Os`, as fast as `-O3`.
+the model many times slower. Measure speed in a Release build; Release compiles the core at `-Os`, as fast as `-O3`.
 
 ## Putting the values back (vault)
 
@@ -189,8 +189,7 @@ let (text, _) = try await redactor.redact("제주, 박지훈".precomposedStringW
 
 - `block`: every occurrence of an entry that starts and ends on a word boundary is masked with the entry's label (source
   `.block`), also where the model finds nothing and whatever `labels` enables. A Hangul entry also matches before Korean
-  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly", nor in "Kim's" or "Kim-Lee"
-  (apostrophes and hyphens join words, as in `wholeWords`); in scripts written without spaces any occurrence matches. A
+  particles (「박지훈님께」 → 「[PERSON]님께」); "Kim" does not match inside "Kimberly" or "Kim-Lee" (apostrophes and hyphens join words, as in `wholeWords`), but an entry of PERSON, PERSON_L2, EMAIL or PHONE also matches before a possessive: "Kim's", "Kim’s", "Kim'S" and "Kim’S" give "[PERSON]'s" (since 1.7.4); in scripts written without spaces any occurrence matches. A
   region with a block match takes the block label and is never allowed.
 - `allow`: a span whose whole text is an entry is not masked; with `label`, only spans of that label family (`.person`
   covers `.personL2`, `.url` covers `.urlL2`). The test is on the whole span, so it depends on where the model ends a span:
@@ -240,7 +239,7 @@ let (tsvMasked, _) = try await redactor.redactTable(tsv, delimiter: .tab, vote: 
 ```
 
 On survey and form exports, table mode misses many names split into first and last name columns. `context: .header` cuts the
-misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements:
+misses to about a quarter, at 2.3 to 3.7 more points of PII-free cells masked; for recall first, use it. Measurements (SDK 1.2):
 [repository README](https://github.com/newmean-ai/pii#tables-csv-tsv).
 
 ## Development

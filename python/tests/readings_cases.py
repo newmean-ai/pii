@@ -7,7 +7,7 @@ spellings, with numbers joined in one reading only, and something that touches a
     run(case)           what one case gives: per call the text sent, the placeholders and the vault afterwards
 
 test_vault_readings_shared.py compares what the cases give with the digest recorded on BASE172 (the commit public 1.7.2
-was built from). Adapted from the independent review of the design (generator gen_cases.py, worker worker.py).
+was built from). Adapted from an independent review of the design.
 """
 import json
 import random

@@ -1,7 +1,10 @@
 // The doubling tests of the LangChain.js middleware (REVIEW-GUIDE rule 4): time at n, 2n and 4n, at most 3x per
 // doubling. They run alone in the timing phase of the test runner (files named *growth*), not under the parallel load
 // of the other suites, where two of them failed in the gate run of 1.7.1 (since 1.7.2 they are here, out of
-// test/langchain.test.ts, whose functional checks they keep).
+// test/langchain.test.ts, whose functional checks they keep). Since 1.7.4 each test starts at a size whose time is at
+// least about 5 ms on the laptop alone (8 ms or more measured there), so that one timer reading or one pause of the
+// collector is not a ratio: five tests start at a larger n than before, the bound (3) and the fastest of three stay
+// (the 1.7.4 freeze checklist, section 8, with the times that set each size).
 import { describe, expect, it } from "vitest";
 import { AIMessage, HumanMessage, tool } from "langchain";
 import { z } from "zod";
@@ -54,8 +57,8 @@ describe.skipIf(process.env.PII_SKIP_TIMING === "1")("piiMiddleware with a vault
       expect(name).toContain("PERSON_50");
       return ms;
     };
-    await best(500);
-    const [a, b, c] = [await best(1000), await best(2000), await best(4000)];
+    await best(2000);
+    const [a, b, c] = [await best(4000), await best(8000), await best(16000)];
     expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
   });
 
@@ -83,8 +86,8 @@ describe.skipIf(process.env.PII_SKIP_TIMING === "1")("piiMiddleware with a vault
       }
       return ms;
     };
-    await best(200);
-    const [a, b, c] = [await best(400), await best(800), await best(1600)];
+    await best(800);
+    const [a, b, c] = [await best(1600), await best(3200), await best(6400)];
     expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
   });
 
@@ -103,8 +106,8 @@ describe.skipIf(process.env.PII_SKIP_TIMING === "1")("piiMiddleware with a vault
       expect(Object.keys(got.structuredResponse.contacts)).toHaveLength(n);
       return ms;
     };
-    await best(1000);
-    const [a, b, c] = [await best(2000), await best(4000), await best(8000)];
+    await best(8000);
+    const [a, b, c] = [await best(16000), await best(32000), await best(64000)];
     expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
   });
 
@@ -126,8 +129,10 @@ describe.skipIf(process.env.PII_SKIP_TIMING === "1")("piiMiddleware with a vault
       expect(got).toContain("PERSON_50");
       return ms;
     };
-    await best(200);
-    const [a, b, c] = [await best(400), await best(800), await best(1600)];
+    // (n from 12,800 since 1.7.4: at 400 the smallest size took about 0.4 ms, and the first quick of e60047d failed
+    // on one spike there, 0.4/0.6/2.0 ms; the bound and the fastest of three stay. The 1.7.4 freeze checklist, section 8)
+    await best(6400);
+    const [a, b, c] = [await best(12800), await best(25600), await best(51200)];
     expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
   });
 
@@ -158,8 +163,8 @@ describe.skipIf(process.env.PII_SKIP_TIMING === "1")("piiMiddleware with a vault
       }
       return ms;
     };
-    await best(200);
-    const [a, b, c] = [await best(400), await best(800), await best(1600)];
+    await best(400);
+    const [a, b, c] = [await best(800), await best(1600), await best(3200)];
     expect([b / a, c / b].every((r) => r <= 3), `ms ${a.toFixed(1)}/${b.toFixed(1)}/${c.toFixed(1)}`).toBe(true);
   });
 

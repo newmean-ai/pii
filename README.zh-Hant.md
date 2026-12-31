@@ -2,14 +2,17 @@
 
 # @newmean-ai/pii
 
-**在送往 OpenAI、Anthropic 或任何 LLM 之前遮蔽個資。** **在瀏覽器或裝置內**偵測並遮蔽文字中的個人資料（姓名、電子郵件、電話號碼、地址、身分識別碼等），讓原始文字不離開裝置。搭配 vault 時，模型回答與允許的工具呼叫會還原原值（1.7.2 起）。
+**在送往 OpenAI、Anthropic 或任何 LLM 之前遮蔽個資。** **在瀏覽器或裝置內**偵測並遮蔽文字中的個人資料（姓名、電子郵件、電話號碼、地址、身分識別碼等），讓原始文字不離開裝置。搭配 vault 時，遮蔽可以還原：值會換成 `[PERSON_1]` 這類編號佔位符，模型回答與允許的工具呼叫會還原原值（1.7.2 起）。
 
 - 54 種語言、11 種標籤，另有 2 種用於間接識別資訊的第 2 層標籤（IP 位址會被模型辨識為 `ID_NUMBER`）；可選用的
   模式比對層（電子郵件、URL、卡號／帳號、電話、韓國居民登錄號碼）預設關閉
 - 四種模型大小：**nano 2.6 MB**、**small 7.1 MB**、**medium 11.3 MB**（預設）、**large 15.5 MB**
-- 在 WebAssembly 中執行：使用 SDK 自有的內建引擎（預設，約 13 KB）或 onnxruntime-web
+- JavaScript 與 TypeScript（附型別定義），在瀏覽器與 Node.js 中以 WebAssembly 執行：使用 SDK 自有的內建引擎（預設，約
+  13 KB）或 onnxruntime-web
 - 任何用途皆可免費使用，包括商業用途
-- Python、iOS、Android 與 Flutter 使用相同的模型（[安裝](#安裝)）
+- Python（一行 `pip install`，不需 Docker、另外執行的服務或其他套件）、iOS、Android 與 Flutter 使用相同的模型（[安裝](#安裝)）
+- 在你自己的程式碼中，於呼叫 OpenAI、Anthropic API（GPT、Claude 模型）或其他 LLM 之前使用：它是函式庫，不是 ChatGPT 或
+  Claude 應用程式的外掛
 - 整合：Vercel AI SDK、LangChain 與 LangChain.js、LiteLLM 代理、Presidio、Langfuse（[常見問題](#常見問題)）
 
 ```bash
@@ -32,8 +35,8 @@ const { text, spans } = await redactor.redact("My email is kim@example.com");
 |---|---|---|
 | 瀏覽器、Node.js | [`@newmean-ai/pii`](https://www.npmjs.com/package/@newmean-ai/pii) | `npm install @newmean-ai/pii` |
 | Python 3.9+ | [`newmean-pii`](https://pypi.org/project/newmean-pii/) | `pip install newmean-pii` |
-| iOS 15+、macOS 12+ | `NewmeanPII`（Swift Package Manager） | 加入 `https://github.com/newmean-ai/pii`，版本從 `1.7.3` 起 |
-| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.3")` |
+| iOS 15+、macOS 12+ | `NewmeanPII`（Swift Package Manager） | 加入 `https://github.com/newmean-ai/pii`，版本從 `1.7.4` 起 |
+| Android 7.0+ | [`ai.newmean:pii`](https://central.sonatype.com/artifact/ai.newmean/pii) | `implementation("ai.newmean:pii:1.7.4")` |
 | Flutter、Dart | [`newmean_pii`](https://pub.dev/packages/newmean_pii) | `flutter pub add newmean_pii` |
 | Rust | [`newmean-pii`](https://crates.io/crates/newmean-pii) | `cargo add newmean-pii` |
 
@@ -84,7 +87,7 @@ create_redactor().redact_table(open("survey.csv", encoding="utf-8").read(), cont
 至少 80% 的儲存格判讀為姓名、電子郵件、電話號碼或使用者名稱，就會遮蔽整欄（來源為 `"table"`）；
 標題列與自由文字欄位一律不參與此投票。使用 `context: "header"` 時，若某欄的值大多互不相同，
 也會將該欄每個儲存格接在欄位標題後方，單獨讀取（`"<header>: <value>"`），藉此找出分散在
-名字與姓氏欄位中的姓名：在 54 種語言的 556 份問卷與表單匯出資料上，large 漏掉的個資字元比例
+名字與姓氏欄位中的姓名：在 54 種語言的 556 份問卷與表單匯出資料上，large（SDK 1.2）漏掉的個資字元比例
 從 6.2% 降至 1.4%，而不含個資的儲存格被遮蔽的比例則從 9.6% 升至 12.3%（所有大小的結果見[結果](#結果)）。每個這類
 儲存格都需要額外呼叫模型一次（耗時約為表格模式的兩倍）。每個套件都具備表格模式（Swift、Kotlin 與 Dart：`detectTable`、
 `redactTable`；C：`pii_detect_table`）。
@@ -133,7 +136,7 @@ await generateText({ model, prompt: "Call Kim Minsu on 010-1234-5678" });
 
 ### 準確度如何？
 
-在四個外部資料集上（我們的模型都沒有用這些資料集訓練），newmean-pii-medium（預設）僅用模型時，未遮蔽的個資字元比例為 11.5%（KDPII，
+在四個外部資料集上（我們的模型都沒有用這些資料集訓練），newmean-pii-medium（預設）僅用模型時（模型 v1.1，1.2.0 版發布時測量），未遮蔽的個資字元比例為 11.5%（KDPII，
 韓文）、6.3%（OpenPII，30 種語言）、7.7%（Nemotron-PII，英文）與 21.5%（Gretel finance）。各大小、標籤與語言的結果：
 [結果](#結果)與 [pii.newmean.ai/results](https://pii.newmean.ai/results/)。沒有任何偵測器能找出全部：請用它減少送出的內容，
 而不是當作匿名化的保證。
@@ -142,6 +145,8 @@ await generateText({ model, prompt: "Call Kim Minsu on 010-1234-5678" });
 
 `PERSON`、`EMAIL`、`PHONE`、`ADDRESS`、`ID_NUMBER`、`FINANCIAL`、`ORG`、`USERNAME`、`URL`、`DATE_OF_BIRTH`、`SECRET`，
 以及用於間接識別資訊的 `PERSON_L2`、`URL_L2`，支援 54 種語言。可讀取聊天、表單、電子郵件、日誌、JSON 與表格（CSV、TSV）。
+只遮罩第 1 級（`LEVEL1_LABELS`）時，請把已知的姓名以全名放入 block 清單：第 1 級依賴模型對第 2 級的判斷，標籤篩選也不會把
+`PERSON_L2` 併入 `PERSON`，因此模型若把全名中的姓氏讀成 `PERSON_L2`，整個姓名都會保留未遮罩（[Labels](js/README.md#labels)）。
 
 ### 可以用在商業產品嗎？
 
@@ -167,7 +172,8 @@ await generateText({ model, prompt: "Call Kim Minsu on 010-1234-5678" });
 [pii.newmean.ai/results](https://pii.newmean.ai/results/)。
 
 僅使用模型時，在 newmean-pii-dataset（公開測試集）與四個外部資料集上，未被遮蔽的個資字元比例（漏偵測率 %，越低越好）；
-我們的所有模型皆未使用這四個外部資料集訓練。包含過度遮蔽、參數量與速度的完整表格：[技術報告，第 6 節](docs/report/REPORT.md)；
+我們的所有模型皆未使用這四個外部資料集訓練。
+我們的各列是 1.2.0 版發布時測量的模型 v1.1，其他各列是 1.0.0 版發布時測量的結果。包含過度遮蔽、參數量與速度的完整表格：[技術報告，第 6 節](docs/report/REPORT.md)；
 newmean-pii-dataset（公開與非公開測試集）的每週分數：[排行榜](https://huggingface.co/spaces/newmean-ai/pii-leaderboard)。
 
 | 模型 | 下載大小 | 公開測試集（54 種語言） | KDPII（ko） | OpenPII（30 種語言） | Nemotron-PII（en） | Gretel 金融 |
@@ -189,7 +195,7 @@ newmean-pii-dataset（公開與非公開測試集）的每週分數：[排行榜
 解讀方式：我們的模型使用與 newmean-pii-dataset（公開測試集）採用相同設計的資料訓練，其他偵測器則是首次接觸這些資料，
 且部分偵測器採用不同的標註政策（例如不遮蔽組織名稱），因此該欄呈現的是
 各偵測器對這套遮蔽政策的適用程度；四個外部資料集欄位則是較公平的比較。\* 使用 OpenPII 資料（Rampart）
-或與其重疊的資料（KoELECTRA）訓練。GLiNER2-PII 在 Gretel 上使用其函式庫的長文字模式執行。在手機上（四款的平均值），
+或與其重疊的資料（KoELECTRA）訓練。GLiNER2-PII 在 Gretel 上使用其函式庫的長文字模式執行。在手機上（四款的平均值，1.0.0 版發布時測量），
 11.3 MB 模型處理一則 40 詞元的訊息約需 26 ms。使用 SDK 1.2（即 Python 套件發布時的版本）時，本表中我們
 模型的每個數值變動皆在 0.04 個百分點以內，因為 SDK 只會改變含有 emoji 或鍵帽字元的文字。
 
@@ -218,7 +224,7 @@ Emoji，僅使用模型與模型 + SDK 1.2：在 4,501 段文字（於個資之�
 | newmean-pii-small | 20.57% | 0.89% |
 | newmean-pii-nano | 26.33% | 1.00% |
 
-問卷與表單匯出資料，漏偵測率 %／不含個資的資料儲存格被遮蔽的比例 %：由 Claude
+問卷與表單匯出資料（SDK 1.2），漏偵測率 %／不含個資的資料儲存格被遮蔽的比例 %：由 Claude
 Opus 5.5 撰寫的 556 個檔案（121,272 個儲存格、54 種語言），我們的訓練資料皆非由其撰寫；此資料集在 SDK 選項確定後才建立，並僅評分一次。
 
 | 模型 | 整個檔案，僅使用模型 | 表格模式（預設） | 表格模式 + `context: "header"` | 對每個儲存格執行 `detect` |
@@ -268,14 +274,14 @@ small 與 nano 在每種模式下都會遮蔽許多不含個資的儲存格（16
 
 1.5 的變更。SDK 1.5.0，沿用相同的 v1.1 模型；僅提升速度。在 arm64（Apple 晶片、iPhone、64 位元 Android）上，Python、Swift、Android
 與 Flutter 套件的原生核心現在於矩陣運算核心中使用融合乘加，並一次處理 16 個輸出欄，與 npm 套件的 relaxed-SIMD 版本相同：速度約為
-1.5 倍（medium，Apple M5 Pro 單執行緒：短文 14.9 → 10.2 ms，1,000 個 token 550 → 349 ms）。logits 與 1.4.1 在最後幾個位元上不同，
+1.5 倍（medium，Apple M5 Pro 單執行緒：短文 14.9 → 10.2 ms，1,062 個 token 550 → 349 ms）。logits 與 1.4.1 在最後幾個位元上不同，
 因此極少數情況下區段可能不同：在 18,692 篇開發用文字與四種大小上，74,768 個結果中有 1 個不同。arm64 上的結果現在與 npm 套件的
 relaxed-SIMD 版本（Chrome、Edge、Firefox）相同，不再與 x86-64 逐位元相同（x86-64 沒有任何變更）；以 `PII_NO_FMA` 建置核心即可沿用
 1.4 的運算核心（[native/core](native/core/README.md#build)）。npm 套件得到與 1.4.1 相同的區段。
 
 1.6 的新增。SDK 1.6.0，沿用相同的 v1.1 模型；僅新增整合用的轉接器，`detect` 與 `redact` 的結果與 1.5.0 相同。Python 套件新增
 `newmean_pii.langchain`（供 LangChain 1.0 以上使用的偵測器與現成的 `PIIMiddleware`）、`newmean_pii.litellm`（在 LiteLLM
-proxy 內遮蔽請求或回應的 guardrail，不需另外架設服務）、`newmean_pii.presidio`（Microsoft Presidio 的 recognizer，以單一模型
+proxy 內遮蔽請求或回應的 guardrail，不需另外架設服務）、`newmean_pii.presidio`（Presidio 的 recognizer，以單一模型
 為每種語言各建一個）與 `newmean_pii.langfuse`（用於追蹤紀錄的 `mask` 函式）；npm 套件新增 `@newmean-ai/pii/ai-sdk`（Vercel AI
 SDK 的 language model middleware）與 `@newmean-ai/pii/langchain`（LangChain.js 的 agent middleware）。這些函式庫都不是相依
 套件：Python 以 extras `[langchain]`、`[litellm]`、`[presidio]` 一併安裝，`langchain` 則是 npm 套件的選用 peer 相依。轉接器
@@ -286,7 +292,7 @@ SDK 的 language model middleware）與 `@newmean-ai/pii/langchain`（LangChain.
 時，處理時間會隨輸入長度的平方成長：EMAIL 樣式會從一長串不含「@」的字元中的每個字元重新嘗試，而且每個比對結果都與先前所有
 結果逐一比較，因此直接傳入外部長文字的服務可能被長時間佔用（32,000 個字母在 npm 套件需 0.5 秒、Python 需 2 秒，現在 Python 約
 1 毫秒、npm 0.05 毫秒）。npm、Python、Swift、Android 與 Flutter 套件已修正；Rust crate 與 C 核心沒有這一層。每個套件都以六個結構字元組成的
-7 個字元以內的所有字串，以及隨機 Unicode 字串，將新的比對器與舊的逐一對照。由 @whatisyourname0（Joonho Lee）私下通報。Python 套件另外修正：
+7 個字元以內（Swift 為 6 個以內）的所有字串，以及隨機 Unicode 字串，將新的比對器與舊的逐一對照。由 @whatisyourname0（Joonho Lee）私下通報。Python 套件另外修正：
 LiteLLM guardrail 接受寫在 config.yaml 的 `allow` 與 `block` 項目。1.6.0 之後加入的 Rust crate
 [`newmean-pii`](rust/README.md) 也採用相同版本。npm 請使用 1.6.2：npm 上的 1.6.1 發佈時缺少建置後的檔案，無法匯入；
 1.6.2 是同一份程式碼建置後的版本，現在缺少建置檔案時會拒絕發佈。
@@ -319,7 +325,11 @@ Langfuse 遮蔽函式（`pii_mask`）現在也會遮蔽 dict 的鍵、set 項目
 Python 的 langchain 1.4.0 以上，以及 LangChain.js 的 langchain 1.5.1 以上與 `@langchain/core` 1.2.1 以上（1.6 接受 1.0 以上）；
 原因見各套件的 README。這些下限，以及上述追蹤中保留或讀取的 id 與鍵，改變了 1.6.1 的承諾；維護者已核准。在 1.7.2，含數千個已知值的大型資料每次呼叫需要數秒（2,000 個已知值與 181 KB 的 JSON 列，npm 與 Python
 皆約 2 秒）。自 1.7.3 起，呼叫前已在 vault 放入 2,000 個已知值時，送出 1 MiB 文字或資料的每次呼叫在 npm 最多 0.79 秒、
-在 Python 最多 1.21 秒（僅 vault 的工作，不含模型；Apple M5 Pro）。詳見
+在 Python 最多 1.21 秒（僅 vault 的工作，不含模型；Apple M5 Pro）。若要在自己的機器上計時，請在本儲存庫的複本中執行
+`node training/scripts/sdk_checks/bench_vault.mjs --only b1`（先在 `js/` 執行 `npm ci && npm run build`）或
+`python training/scripts/sdk_checks/bench_vault.py --only b1`（需安裝 langchain，並在 `python/` 以
+`python setup.py build_ext --inplace` 就地建置擴充）。兩者以合成值建立相同的 12 個 1 MiB 輸入，`--describe` 會印出每個輸入的
+sha256，兩邊相同。詳見
 [js/README.md](js/README.md#putting-the-values-back-vault)、[python/README.md](python/README.md#integrations)。
 
 x86-64（[issue #3](https://github.com/newmean-ai/pii/issues/3)）。Python、Swift、Android、Flutter 與 Rust 套件的原生核心新增
@@ -354,6 +364,17 @@ vault 持有的值，儘管 README 說明該值會被隱藏或呼叫會失敗：
 發現的。若您的應用程式會在這些欄位放入個人資訊，請升級。四個原生套件只變更版本。自 1.7.3 起，公開提交會以
 `Co-authored-by` 行標註貢獻者的提交（應 [pull request #1](https://github.com/newmean-ai/pii/pull/1) 的請求）；1.7.2 的兩位貢獻者
 @Mramaran 與 @kyleoliver-gnomai 已在上文與 1.7.2 發佈說明中致謝。
+
+1.7.4 的變更。SDK 1.7.4 沿用相同的 v1.1 模型。六個套件中 **`redact` 預設輸出的文字都會改變**：遮罩值旁的標點，
+以及姓名、電子郵件地址與電話號碼後的所有格 's，現在大多會保留在文字中。"He lives at 12 Main St." 會變成 "He lives at [ADDRESS]."，
+"Kim's car" 會變成 "[PERSON]'s car"。密碼依標記的範圍遮罩，只有一、兩個字元的值會連同標點一起遮罩（"I met Al." 會變成
+"I met [PERSON]"），其他標籤與太短而無法再次找到的值會連同 's 一起遮罩（"McDonald's"、"Al's"）；若模型也標記了 's，'s 也會與值
+一併遮罩。若您的應用程式會儲存、比對或測試遮罩後的文字，升級前請先檢查輸出。`allow` 會與 's 之前的姓名比對：
+`allow` 中有 "Kim" 時，"Kim's" 也會保持原樣（模型也標記了 's 之處除外）。姓名、電子郵件地址與電話號碼的 `block` 項目也會在 's
+之前相符。舊版以 "Kim's" 為值儲存的 vault 仍會找到並還原該值，之後出現、不含 's 的 "Kim" 會得到新的編號。在公開測試
+（[docs/results](docs/results/models-v1.1-public-test.md)）中，1.7.4 以 large、medium 與 nano 得到的區段與 1.7.3 相同；small 在
+17,058 列中有一列改變，使 small 的烏爾都語過度遮罩從 1.41% 降為 1.40%，該表中顯示的數字全都不變。標點與所有格的問題由
+@johnsathya-dev 在 [issue #5](https://github.com/newmean-ai/pii/issues/5) 回報。
 
 ## 儲存庫結構
 

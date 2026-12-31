@@ -96,7 +96,9 @@ public class PiiRedactor private constructor(
         mode: RedactMode = RedactMode.TAG,
         maskChar: String = "*",
     ): PiiRedaction {
-        val spans = detectTable(text, options)
+        // (rule R1 of the span-edge note: the spans masked, returned and given to replace are without what their edges
+        // hold that is not part of the value, as the vault learns them; a SECRET as marked, no timestamp cut)
+        val spans = plainSpans(text, detectTable(text, options))
         return PiiRedaction(applyRedaction(text, spans, mode, maskChar, null), spans)
     }
 
@@ -109,7 +111,7 @@ public class PiiRedactor private constructor(
         options: TableOptions,
         replace: (span: PiiSpan, original: String) -> String,
     ): PiiRedaction {
-        val spans = detectTable(text, options)
+        val spans = plainSpans(text, detectTable(text, options)) // (R1)
         return PiiRedaction(applyRedaction(text, spans, RedactMode.TAG, "*", replace), spans)
     }
 
@@ -136,7 +138,7 @@ public class PiiRedactor private constructor(
     /** [detect] and replace each span: [RedactMode.TAG] -> "[EMAIL]", [RedactMode.MASK] -> "*****", [RedactMode.BLANK] -> removed. */
     @JvmOverloads
     public fun redact(text: String, mode: RedactMode = RedactMode.TAG, maskChar: String = "*"): PiiRedaction {
-        val spans = detect(text)
+        val spans = plainSpans(text, detect(text)) // (R1, as redactTable)
         return PiiRedaction(applyRedaction(text, spans, mode, maskChar, null), spans)
     }
 
@@ -153,7 +155,7 @@ public class PiiRedactor private constructor(
 
     /** [detect] and replace each span with [replace] (span, original text). */
     public fun redact(text: String, replace: (span: PiiSpan, original: String) -> String): PiiRedaction {
-        val spans = detect(text)
+        val spans = plainSpans(text, detect(text)) // (R1)
         return PiiRedaction(applyRedaction(text, spans, RedactMode.TAG, "*", replace), spans)
     }
 

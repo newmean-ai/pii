@@ -2,7 +2,7 @@
 # (--ref: the 1.6.1 release, public main 4b63a4c142aab3f35b202fc07254f3a626430beb, KERNEL_BASE in
 # .github/workflows/python-wheels.yml, which sets the environment variable KERNEL_BASE for every job). The core of
 # that commit is taken from git, gets the test-only pii_model_logits of today's api.c (it reads the model's windows
-# and calls the engine; it does not touch the kernels), and is built with today's tests/pii_cli.c
+# and calls the engine; it does not touch the kernels), and is built with today's native/core/tests/pii_cli.c
 # (-DPII_REFERENCE_BUILD) once per compiler and flag set. Each build runs "pii_cli logits" on the texts of
 # test_kernel_isa.py; builds of the same kind ("+fma" or not) must agree, and with --check every build must give the
 # pins of its kind.

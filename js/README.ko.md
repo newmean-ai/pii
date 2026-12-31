@@ -3,9 +3,11 @@
 # @newmean-ai/pii
 
 텍스트 속 개인정보를 **브라우저 안에서** 찾아 가립니다. 텍스트가 어디로 보내지기 전에 처리합니다. 54개 언어를 다루는 작은 토큰 분류
-모델을 WebAssembly로 브라우저와 Node.js에서 실행합니다. OpenAI, Anthropic 등 LLM에 프롬프트가 가기 전에 가리려면 모델을
-[Vercel AI SDK](#vercel-ai-sdk)나 [LangChain.js](#langchainjs) 미들웨어로 감싸세요. [vault](#값-되돌리기-vault)를 쓰면
-미들웨어가 이번 호출의 자리표시자를, 모델이 쓴 그대로일 때, 답변에서 원래 값으로 되돌립니다.
+모델을 WebAssembly로 브라우저와 Node.js에서 실행하며, JavaScript와 TypeScript(타입 정의 포함)에서 씁니다. OpenAI,
+Anthropic 등 LLM에 프롬프트가 가기 전에 가리려면 모델을 [Vercel AI SDK](#vercel-ai-sdk)나 [LangChain.js](#langchainjs)
+미들웨어로 감싸거나 `redact`를 직접 부르세요. [vault](#값-되돌리기-vault)를 쓰면 가리기를 되돌릴 수 있습니다:
+`vault.restore()`가 `[PERSON_1]` 같은 번호 붙은 자리표시자를 원래 값으로 바꾸고, 미들웨어는 이번 호출의 자리표시자를,
+모델이 쓴 그대로일 때, 답변에서 원래 값으로 되돌립니다.
 
 ```bash
 npm install @newmean-ai/pii
@@ -38,7 +40,7 @@ const { text, spans } = await redactor.redact("제 메일은 kim@example.com, �
 
 | `engine` | 실행기 내려받기 | 비고 |
 |---|---|---|
-| `"builtin"` (기본) | 약 13 KB(brotli, JS와 WebAssembly 합계) | 이 모델 전용 내장 엔진. 시작이 빠르고, 측정한 휴대폰에서 짧은 텍스트는 약 1.9배, 긴 텍스트는 약 24% 빠름(휴대폰 네 대 평균). 브라우저가 relaxed SIMD를 지원하면(Chrome, Edge, Firefox) 융합 곱셈-덧셈 사용 |
+| `"builtin"` (기본) | 약 13 KB(brotli, JS와 WebAssembly 합계) | 이 모델 전용 내장 엔진. 시작이 빠르고, 측정한 휴대폰에서 짧은 텍스트는 약 1.9배, 긴 텍스트는 약 24% 빠름(휴대폰 네 대 평균, 1.0.0 출시 때 측정). 브라우저가 relaxed SIMD를 지원하면(Chrome, Edge, Firefox) 융합 곱셈-덧셈 사용 |
 | `"onnxruntime"` | onnxruntime-web, 약 2.4 MB(brotli) | 범용 ONNX 실행기, 교차 출처 격리 페이지에서 멀티스레드 |
 
 엔진은 각각 따로 나뉜 청크로, 처음 쓸 때 불러옵니다. 앱은 고른 엔진만 내려받습니다.
@@ -48,7 +50,7 @@ const { text, spans } = await redactor.redact("제 메일은 kim@example.com, �
 
 ## 결과
 
-newmean-pii-dataset (공개 테스트, 54개 언어)에서 모델은 개인정보 글자의 1.6%(large)~2.9%(nano)를 놓칩니다. 비교한 공개 탐지기 8개 중 가장 가까운 것은
+newmean-pii-dataset (공개 테스트, 54개 언어)에서 모델 v1.1(1.2.0 출시 때 측정)은 개인정보 글자의 1.6%(large)~2.9%(nano)를 놓칩니다. 비교한 공개 탐지기 8개(1.0.0 출시 때 측정) 중 가장 가까운 것은
 19.6%를 놓칩니다. 외부 데이터셋 4종 점수, 전체 비교, 휴대폰 속도는 [저장소 README](https://github.com/newmean-ai/pii#results)와
 기술 보고서에, 주간 점수는 [리더보드](https://huggingface.co/spaces/newmean-ai/pii-leaderboard)에 있습니다.
 
@@ -57,7 +59,10 @@ newmean-pii-dataset (공개 테스트, 54개 언어)에서 모델은 개인정�
 `PERSON`, `EMAIL`, `PHONE`, `ADDRESS`, `ID_NUMBER`, `FINANCIAL`, `ORG`, `USERNAME`, `URL`, `DATE_OF_BIRTH`, `SECRET`, 그리고 간접
 식별자를 위한 수준 2 라벨 두 개: `PERSON_L2`(성+직함, 별명, 이니셜)와 `URL_L2`(공개 프로필·페이지 URL). 수준 2를 가리지 않으려면
 `labels: LEVEL1_LABELS`를 넘기세요. `labels`에 라벨이 아닌 이름이 있으면 이 패키지는 그 이름을 무시합니다(Python과 Kotlin
-패키지는 오류를 냅니다).
+패키지는 오류를 냅니다). 수준 1만 가리는 설정은 모델의 수준 2 판단에 기대고 `labels`는 `PERSON_L2`를 `PERSON`에 합치지
+않아서, 모델이 전체 이름의 성을 `PERSON_L2`로 읽으면(medium과 large가 "Avery Moss"에서 그렇습니다) `LEVEL1_LABELS`에서는
+이름 전체가 보이니, 아는 이름은 block 목록에 전체 이름으로 넣으세요(`block: [{ text: "Avery Moss", label: "PERSON" }]`,
+[목록](#목록) 참고).
 
 사람은 가리고 회사·가게 이름은 남기려면 `ORG`를 빼세요. 아는 가게인데 모델이 사람으로 읽는 이름(주인 이름을 딴 가게)은 허용
 목록에 넣습니다([목록](#목록)):
@@ -78,14 +83,18 @@ const redactor = await createRedactor({ size: "medium", labels: LABELS.filter((l
 안의 이모지는 구간을 둘로 나눕니다. `keepEmoji: true`면 모델이 텍스트를 그대로 읽습니다(1.0 동작).
 기본으로(`wholeWords`, 1.3.0부터) 낱말 중간에서 시작하거나 끝나는 구간을 낱말 전체로 넓힙니다. "R23"은 `[ID_NUMBER]23`이 아니라 `[ID_NUMBER]`가
 됩니다. 낱말은 문자, 숫자, 결합 부호가 이어진 것이며 아포스트로피와 하이픈이 둘을
-잇습니다. 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strictShortNames`를 씁니다. 조금 더 가릴 뿐 덜 가리지는 않으며,
-표 모드에서는 칸 안에서만 넓힙니다. `wholeWords: false`면 1.2와 같은 구간을 받습니다. `strictShortNames: true`면 모델이 8토큰 이하로 읽는 글(설문 응답, 표 칸)은 근거가 더 있어야 사람 이름으로 봅니다. 「경기」, 「남성」, 「네이버」는 그대로 두고 「김민지」, "Maria Lopez"는 여전히 찾습니다. large에서 개인정보 없는 짧은 설문 항목을 가린 비율은 7.9%에서 4.3%로 줄고, 단독 이름을 찾은 비율은 98.9%에서 96.5%로 줄어듭니다. 긴 글은 그대로입니다. `redactor.version`은 모델 버전(1.1.0)이고, 패키지 버전은 `VERSION` 또는
+잇습니다. 띄어쓰기 없이 쓰는 문자(중국어, 일본어, 태국어, 크메르어 등)는 구간을 넓히지 않으며, 한글과 숫자·라틴 문자가 만나는 곳에서 낱말이 끝납니다(「010-1234-5678입니다」 → `[PHONE]입니다`), 한글 구간 뒤에 붙은 조사는 그대로 둡니다(「홍길동님께」 → `[PERSON]님께`). 1.7.4부터 PERSON, PERSON_L2, EMAIL, PHONE은 소유격 "'s"(아포스트로피 ' 또는 ’ 뒤에 낱말을 끝내는 s나 S 하나) 앞에서 넓히기를 멈춥니다("Kim's car" → "[PERSON]'s car"). 다른 라벨과 혼자서는 다시 찾기에 너무 짧은 값은 그대로 넓힙니다("McDonald's", "St Mary's", "Al's"). 구간이 끝나는 곳만 바꿀 뿐 무엇을 가릴지는 바꾸지 않습니다. 모델이 이름으로 잘못 읽은 짧은 값(「경기도」 등)은 `[PERSON]기도`가 아니라 `[PERSON]`이 되며, 이런 값을 그대로 두려면 `strictShortNames`를 씁니다. 조금 더 가릴 뿐 덜 가리지는 않으며,
+표 모드에서는 칸 안에서만 넓힙니다. `wholeWords: false`면 1.2와 같은 구간을 받습니다.
+
+**구간 가장자리**(1.7.4부터): `redact`와 `redactTable`은 vault가 값을 배울 때처럼 구간 가장자리에서 값이 아닌 것을 빼고 가립니다. 공백, 문장 부호(ORG 끝의 "."는 빼지 않음: "Tiffany & Co."), 짝이 구간 안에 없는 괄호나 따옴표, 값 전체를 감싼 한 쌍, 바이트 문자열의 "b'"입니다. "He lives at 12 Main St." → "He lives at [ADDRESS].", "(CLM-IND-98271)" → "([ID_NUMBER])". 돌려주는 구간과 `replace` 콜백이 받는 구간도 이렇게 다듬은 구간입니다. SECRET은 표시된 그대로 가리고(비밀번호는 "!"로 끝날 수 있음), DATE_OF_BIRTH는 타임스탬프의 시각까지 가리며, 한두 글자 값은 문장 부호를 함께 가리고("I met Al." → "I met [PERSON]"), 가장자리가 글자와 그 악센트, CR과 LF를 떼어 놓지 않습니다. 모델이 표시한 구간(낱말 넓힘 뒤)을 그대로 주고받는 것은 `detect`, `detectTable`, vault 없는 `applyRedaction`입니다. `allow`는 "'s" 앞에서 멈춘 구간과 비교합니다. `allow`에 "Kim"이 있으면 "Kim's"는 그대로 둡니다. 모델이 "'s"까지 표시할 때도 있습니다(시험한 문장에서 nano는 가끔, small은 드물게, medium과 large는 한 번도 없음). 그러면 이름과 함께 가려지고 `allow`의 "Kim"으로는 남지 않지만, "Kim's"라는 항목은 남길 수 있습니다.
+
+`strictShortNames: true`면 모델이 8토큰 이하로 읽는 글(설문 응답, 표 칸)은 근거가 더 있어야 사람 이름으로 봅니다. 「경기」, 「남성」, 「네이버」는 그대로 두고 「김민지」, "Maria Lopez"는 여전히 찾습니다. large에서 개인정보 없는 짧은 설문 항목을 가린 비율은 7.9%에서 4.3%로 줄고, 단독 이름을 찾은 비율은 98.9%에서 96.5%로 줄어듭니다. 긴 글은 그대로입니다. `redactor.version`은 모델 버전(1.1.0)이고, 패키지 버전은 `VERSION` 또는
 `redactor.info.packageVersion`입니다. `info`에는 감사 기록용으로 패키지·모델 버전, 크기, 종류, 실행기, 두 모델 파일의 크기와
 SHA-256이 들어 있습니다. `info.verified`는 불러온 두 파일의 SHA-256을 실제로 계산해 맞았을 때만 true입니다. `verify: false`면(검사 없이
 사용) false이고, 일반 HTTP처럼 보안 컨텍스트가 아니어서 `crypto.subtle`을 쓸 수 없는 페이지에서도(크기만 확인) false입니다.
 `fetch` 옵션으로 모델 파일을 받을 함수를 넘길 수 있습니다(기본
 `globalThis.fetch`, Node나 테스트에서 사용). 추론은 호출한 스레드에서 실행되므로, 긴 텍스트는 Web Worker 안에서 redactor를
-만드는 것을 권합니다.
+만드는 것을 권합니다. 위의 `strictShortNames` 수치는 1.3.0 출시 때 잰 값입니다.
 
 ## 목록
 
@@ -102,9 +111,7 @@ const { text } = await redactor.redact("제주, 박지훈".normalize("NFC"));
 ```
 
 - `block`: 낱말 경계에서 시작하고 끝나는 항목은 모두 그 항목의 라벨로 가립니다(출처 `"block"`). 모델이 찾지 못한 곳도,
-  `labels`로 끈 라벨도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은
-  "Kimberly" 안에서 맞지 않고, "Kim's"나 "Kim-Lee"에서도 맞지 않습니다(`wholeWords`처럼 아포스트로피와 하이픈이 낱말을
-  잇습니다). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 라벨을 쓰고 allow로 빠지지 않습니다.
+  `labels`로 끈 라벨도 가립니다. 한글 항목은 조사 앞에서도 맞습니다(「박지훈님께」 → 「[PERSON]님께」). "Kim"은 "Kimberly"나 "Kim-Lee" 안에서 맞지 않습니다(`wholeWords`처럼 아포스트로피와 하이픈이 낱말을 잇습니다). 다만 PERSON, PERSON_L2, EMAIL, PHONE 항목은 소유격 앞에서도 맞아 "Kim's", "Kim’s", "Kim'S", "Kim’S"는 "[PERSON]'s"가 됩니다(1.7.4부터). 띄어쓰기 없이 쓰는 문자는 어디서든 맞습니다. block이 맞은 영역은 block 라벨을 쓰고 allow로 빠지지 않습니다.
 - `allow`: 구간 글 전체가 항목과 같으면 가리지 않습니다. `label`이 있으면 그 라벨 계열의 구간만 허용합니다(PERSON은
   PERSON_L2, URL은 URL_L2 포함). 구간 전체를 비교하므로 모델이 구간을 어디서 끝내느냐에 달려 있습니다. 「제주도」 구간은
   "제주"로 허용되지 않으니, 두 형태가 다 나오면 둘 다 넣으세요.
@@ -150,7 +157,7 @@ await redactor.redactTable(tsv, { delimiter: "\t", vote: false }, { mode: "mask"
 ```
 
 설문·양식 내보내기에서 표 모드는 이름·성이 나뉜 열의 이름을 많이 놓칩니다. `context: "header"`를 쓰면 놓침이 약 4분의 1로
-줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값:
+줄고, 개인정보가 없는 칸은 2.3~3.7점 더 가립니다. 재현율이 먼저라면 이 옵션을 쓰세요. 측정값(SDK 1.2):
 [저장소 README](https://github.com/newmean-ai/pii/blob/main/README.ko.md#표csv-tsv).
 
 ## Vercel AI SDK
@@ -250,7 +257,11 @@ Text in square brackets with a label and a number, such as [PERSON_n], stands fo
   `hideValue`는 JSON 값의 문자열에(키와 숫자는 그대로), `vault.restore(json, { json: true })`는 JSON 글에 씁니다.
 - `vault.entries()`와 `createVault(entries)`로 요청 사이에 vault를 이어 쓸 수 있습니다. 미들웨어와 함께 쓸 때는
   `vault.toJSON()`과 `createVault(state)`를 쓰세요. 되돌린 답변을 모델이 어떻게 썼는지도 함께 담습니다. 둘 다 원래 값이
-  들어 있으니 원문을 둘 수 있는 곳에만 저장하세요.
+  들어 있으니 원문을 둘 수 있는 곳에만 저장하세요. 요청 사이와 재시작 뒤에도 서버에 보관해 둘 곳의 한 예로 Databunker
+  Pro가 있습니다. Databunker의 가이드
+  [Tokenize PII before it reaches an LLM](https://docs.databunker.org/pro/howtos/tokenize-llm-prompts)와 예제 코드
+  [databunkerpro-llm-poc](https://github.com/securitybunker/databunkerpro-llm-poc)(MIT, Python)가 Python 패키지의 vault를
+  거기에 저장합니다. 가이드와 코드는 Databunker의 것으로, 이 패키지의 일부가 아니고 newmean.ai가 관리하지 않습니다.
 - `vault.clear()`는 vault를 비웁니다. 글을 가리는 도중(`redact` 중이거나 미들웨어가 모델 호출을 준비하는 중)에 비우면, 그
   호출은 비워진 vault에 값을 쓰는 대신 오류로 끝납니다. 비운 뒤에 도착한 답변은 그 호출 때의 값으로 되돌려집니다.
 - **vault를 여러 사용자가 함께 쓰면 안 됩니다.** 한 사용자의 모델 답변에 든 자리표시가 다른 사용자의 값을 되살릴 수 있습니다.
