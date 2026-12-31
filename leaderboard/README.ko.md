@@ -51,7 +51,7 @@
 
 `jobs/run_queue.py`가 `newmean-ai` 네임스페이스의 예약 Hugging Face Job으로 돈다. 열린 제출 discussion을 읽어 하나씩 다시
 검사하고(거절은 답글을 달고 닫음), 자체 장부를 `requests/<id>.json`에 둔다. 그다음 대기 요청마다(오래된 순) 모델 파일을 받고,
-어댑터 전용 uv 환경(`jobs/requirements-<env>.txt`, 보고서 L4 실행과 같은 라이브러리 버전)의 자식 프로세스
+어댑터 전용 uv 환경(`jobs/requirements-<env>.txt`, 보고서 L4 실행과 같은 라이브러리 버전, 파일에 적은 보안 업데이트만 다름)의 자식 프로세스
 (`jobs/score_model.py`)에서 Hub 토큰 없이, Hub 오프라인 상태로 채점한다. `results/<model>@<revision>__<adapter>.json`을 쓰고
 discussion에 답한 뒤, 페이지가 읽는 두 파일 `leaderboard.json`(결과 데이터셋)과 `queue.json`(요청 데이터셋)을 올린다.
 비공개 점수가 아직 pending인 결과(저장된 보고서로 시드한 행)는 같은 실행에서 비공개셋으로 채점한다. 제출 모델의 자체 코드는 절대 실행하지 않는다
@@ -97,7 +97,7 @@ v1.1.0 모델(1.2판)은 `scripts/admin_request.py`로 큐에 넣어 2026-11-02 
 ```bash
 # 테스트: 지표가 evaluate.py와 같음(정의 AST 동일, 시드 감지기 13종 모두 저장된 수치 재현), 브라우저와 Job 검사의
 # 일치(node), discussion 접수와 제한, 로컬 저장소에서 Job 전 과정
-uv run --no-project --python 3.13 --with pytest --with onnxruntime==1.31.1 --with transformers==5.21.0 --with numpy \
+uv run --no-project --python 3.13 --with pytest --with onnxruntime==1.31.1 --with transformers==5.25.1 --with numpy \
   --with huggingface_hub python -m pytest tests -q
 # 로컬 저장소로 페이지 미리보기(http://localhost:8000, ./preview/를 읽고 아무것도 올리지 않음)
 python scripts/seed_results.py --reports <reports 디렉터리> --out /tmp/lb && python scripts/preview.py /tmp/lb

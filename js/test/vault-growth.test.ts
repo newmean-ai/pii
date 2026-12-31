@@ -294,11 +294,11 @@ interface Growth {
   check?: (sent: string, n: number) => void;
   /** KT18: the places ("framework:position"; all of the axis when left out) where a doubling of n, 2n, 4n pays a step
    *  of npm's search at 65,536 characters (a text that left find's memo is searched again past it), timed in these
-   *  segments instead of n, 2n, 4n (growth-floor.ts). A place is split only where both are shown (kt18.md, section 4):
-   *  find searches more texts again on one side than on the other, and the doubling across read near the bound in the
-   *  gate records. A segment below the limit has three sizes, ending at the last of n, 2n, 4n below it; a segment past
-   *  it has the sizes of n, 2n, 4n past it. The step itself is logged, not bounded; a step that grows is not caught here
-   *  (kt18.md, section 6). */
+   *  segments instead of n, 2n, 4n (growth-floor.ts). A place is split only where both are shown: find
+   *  searches more texts again on one side than on the other, and the doubling across read near the bound in the gate
+   *  records. A segment below the limit has three sizes, ending at the last of n, 2n, 4n below it; a segment past it has
+   *  the sizes of n, 2n, 4n past it. The step itself is logged, not bounded: the doubling that crosses the limit is not
+   *  timed at these places, so a step that grows is not caught here. */
   split?: { sizes: readonly (readonly number[])[]; places?: readonly string[] };
 }
 

@@ -12,7 +12,8 @@
   정적 자산의 헤더 규칙은 정적 자산이 내보내는 HTML 쪽, `.txt`, `.xml`의 `Content-Type`에 `charset=utf-8`을 붙입니다.
   이 규칙은 Worker가 만드는 응답에는 닿지 않아서 `/`는 `src/worker.ts`가 붙입니다.
 - `/robots.txt`, `/sitemap.xml`, `/llms.txt`(`public/`): 검색엔진과 AI 크롤러를 가리지 않고 `/api/` 말고는 모두 읽을 수
-  있습니다. sitemap에는 `/`, `/results/`와 방법 글이 있습니다(`/mobile-bench/`는 `noindex`). `llms.txt`와 데모 끝 부분의 영어 소개 단락과 질문
+  있습니다. sitemap에는 `/`, `/results/`와 방법 글이 있고(`/mobile-bench/`는 `noindex`), 저마다 `<lastmod>`에
+  내용이 마지막으로 바뀐 날을 적습니다(`/`는 데모가 쓰는 출시 버전의 날). `llms.txt`와 데모 끝 부분의 영어 소개 단락과 질문
   (`js/playground/index.html`, 자바스크립트 없이 읽히도록 HTML에 있음)에는 npm·PyPI에 나간 릴리스의 사실만 README에서 가져와
   적고, 별·다운로드 수는 넣지 않습니다. 릴리스마다 README와 맞춰 보고, 그 릴리스가 새로 공개하는 것을 보탭니다.
 - `/mobile-bench/?k=<공유 코드>`: 휴대폰 벤치마크(`js/experiments/phone-bench`). `/mobile-bench/models/` 아래 모델 파일과

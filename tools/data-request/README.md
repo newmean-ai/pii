@@ -6,8 +6,7 @@ The training and validation data of `@newmean-ai/pii` are not published; they ar
 [this form](https://docs.google.com/forms/d/e/1FAIpQLScSMp2UvhNIlzc0EkDc2i6TwqKSzFc4bLR45DCnZSESlJzHzA/viewform). Research use
 is free: non-commercial PII research only, no redistribution, and publications that use the data cite the
 [technical report](../../docs/report/REPORT.md). Commercial use is licensed by inquiry (hoonjae@newmean.ai). Requests are open
-now; the data is shared from December 2026, and approved applicants are emailed when access opens. The code behind the form is
-not published.
+now, and approved applicants are emailed when sharing starts. The code behind the form is not published.
 
 | Document | English | Korean |
 |---|---|---|

@@ -70,11 +70,12 @@ predictable (one run, bounded by a time budget), and makes probing the private s
 `jobs/run_queue.py` runs as a scheduled Hugging Face Job in the `newmean-ai` namespace. It reads the open submission
 discussions, checks each again (rejections get a reply and are closed), and keeps its ledger in `requests/<id>.json`. Then for
 each pending request (oldest first) it downloads the model files and scores them in a child process (`jobs/score_model.py`)
-inside the adapter's own uv environment (`jobs/requirements-<env>.txt`, the library versions of the report's L4 run), without
-any Hub token and with the Hub offline. It writes `results/<model>@<revision>__<adapter>.json`, replies in the discussion, and
-publishes `leaderboard.json` (results dataset) and `queue.json` (requests dataset), the two files the page reads. Results whose
-private score is still pending (rows seeded from stored reports) are scored on the private set in the same run. Submitted models
-never run their own code (`trust_remote_code=False`, safetensors only).
+inside the adapter's own uv environment (`jobs/requirements-<env>.txt`, the library versions of the report's L4 run except
+the security updates noted in the file), without any Hub token and with the Hub offline. It writes
+`results/<model>@<revision>__<adapter>.json`, replies in the discussion, and publishes `leaderboard.json` (results dataset) and
+`queue.json` (requests dataset), the two files the page reads. Results whose private score is still pending (rows seeded from
+stored reports) are scored on the private set in the same run. Submitted models never run their own code
+(`trust_remote_code=False`, safetensors only).
 
 | repository | content |
 |---|---|
@@ -118,7 +119,7 @@ scored all 13 seeded rows on newmean-pii-dataset (private test). The v1.1.0 mode
 ```bash
 # tests: the metric is evaluate.py's (AST-identical definitions; all 13 seeded detectors reproduce the stored numbers),
 # browser and job checks agree (node), discussion intake and limits, the job end to end on a local store
-uv run --no-project --python 3.13 --with pytest --with onnxruntime==1.31.1 --with transformers==5.21.0 --with numpy \
+uv run --no-project --python 3.13 --with pytest --with onnxruntime==1.31.1 --with transformers==5.25.1 --with numpy \
   --with huggingface_hub python -m pytest tests -q
 # the page on a local store (http://localhost:8000, reads ./preview/, posts nothing)
 python scripts/seed_results.py --reports <reports dir> --out /tmp/lb && python scripts/preview.py /tmp/lb

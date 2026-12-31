@@ -51,6 +51,8 @@
 - [README](https://github.com/newmean-ai/pii/blob/main/README.md): install, results, what each release changes
 - [JavaScript API](https://github.com/newmean-ai/pii/blob/main/js/README.md), including the Vercel AI SDK and LangChain.js middlewares and the vault
 - [Python API](https://github.com/newmean-ai/pii/blob/main/python/README.md), including LangChain, LiteLLM, Presidio and Langfuse
+- [Release notes of 1.7.4](https://github.com/newmean-ai/pii/releases/tag/1.7.4): in the text `redact` gives by default,
+  punctuation next to a masked value and a possessive 's after a name, an email address or a phone number now mostly stay
 - [Release notes of 1.7.2](https://github.com/newmean-ai/pii/releases/tag/1.7.2): the vault, the x86-64 AVX2 kernel
 - [Technical report](https://github.com/newmean-ai/pii/blob/main/docs/report/REPORT.md): data, models, evaluation
 - [Results](https://pii.newmean.ai/results/): misses and over-masking by language and label

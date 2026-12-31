@@ -403,7 +403,7 @@ vault 持有的值，儘管 README 說明該值會被隱藏或呼叫會失敗：
 - SDK 程式碼與模型權重：[Apache-2.0](LICENSE)。
 - 若在產品中使用，歡迎在說明文件、關於畫面或授權畫面加註「Powered by newmean.ai」（這是請求，並非授權條件）。
 - newmean-pii-dataset（公開測試集）：CC BY-NC 4.0（研究與評估用途；商業用途請洽詢）。
-- 訓練與驗證資料：可透過[資料申請表單](https://docs.google.com/forms/d/e/1FAIpQLScSMp2UvhNIlzc0EkDc2i6TwqKSzFc4bLR45DCnZSESlJzHzA/viewform)申請（研究用途免費；商業用途請洽詢；目前已開放申請，資料自 December 2026 起提供）；條款會隨核准電子郵件或合約提供（[tools/data-request](tools/data-request)）。
+- 訓練與驗證資料：可透過[資料申請表單](https://docs.google.com/forms/d/e/1FAIpQLScSMp2UvhNIlzc0EkDc2i6TwqKSzFc4bLR45DCnZSESlJzHzA/viewform)申請（研究用途免費；商業用途請洽詢；目前已開放申請，開始提供資料時會以電子郵件通知核准的申請者）；條款會隨核准電子郵件或合約提供（[tools/data-request](tools/data-request)）。
 - 第三方著作權聲明：[NOTICE](NOTICE)。
 
 由 [newmean.ai](https://newmean.ai) 製作。

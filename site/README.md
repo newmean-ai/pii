@@ -14,7 +14,8 @@ A Cloudflare Worker with static assets (`public/`) and a D1 database (`pii-site`
   `Content-Type` of the HTML pages, `.txt` and `.xml` files they serve. The rule does not reach responses the Worker
   builds, so `src/worker.ts` sets it for `/`.
 - `/robots.txt`, `/sitemap.xml`, `/llms.txt` (`public/`): every crawler, search engines and AI crawlers alike, may read
-  everything but `/api/`; the sitemap lists `/`, `/results/` and the guides (`/mobile-bench/` is `noindex`). `llms.txt` and the English "About"
+  everything but `/api/`; the sitemap lists `/`, `/results/` and the guides (`/mobile-bench/` is `noindex`), each with a `<lastmod>`: the day
+  its content last changed (for `/`, the release its demo runs). `llms.txt` and the English "About"
   paragraph and questions near the end of the demo (`js/playground/index.html`, in the HTML so it reads without JavaScript) state only
   facts of the release on npm and PyPI, taken from the README, with no star or download counts. Check both against the
   README at each release and add what the release publishes.

@@ -52,6 +52,42 @@ def test_langchain_middleware_block(nano):
     assert mw.before_model({"messages": [HumanMessage("The meeting is at three.")]}, None) is None
 
 
+@pytest.mark.parametrize("apply_to_tool_results", [False, True])
+def test_langchain_middleware_tool_results(nano, apply_to_tool_results):
+    # A whole agent run: the tool returns PII, and the model's second call sees it masked only when asked
+    pytest.importorskip("langchain.agents.middleware")
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.tools import tool
+
+    @tool
+    def lookup(customer: str) -> str:
+        """Look up a customer."""
+        return f"Customer record: {TEXT}"
+
+    seen = []
+
+    class Model(GenericFakeChatModel):
+        def _generate(self, messages, *args, **kwargs):
+            seen.append(list(messages))
+            return super()._generate(messages, *args, **kwargs)
+
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    model = Model(messages=iter([AIMessage("", tool_calls=[{"id": "c1", "name": "lookup", "args": {"customer": "x"}}]), AIMessage("done")]))
+    mw = pii_middleware(nano, apply_to_tool_results=apply_to_tool_results)
+    create_agent(model, tools=[lookup], middleware=[mw]).invoke({"messages": [{"role": "user", "content": "Find customer x."}]})
+    tool_results = [m.content for m in seen[-1] if isinstance(m, ToolMessage)]
+    assert len(seen) == 2 and len(tool_results) == 1
+    if apply_to_tool_results:
+        assert "kim@example.com" not in tool_results[0] and "010-1234-5678" not in tool_results[0]
+        assert "[REDACTED_EMAIL]" in tool_results[0] and "[REDACTED_PHONE]" in tool_results[0]
+    else:
+        assert tool_results[0] == f"Customer record: {TEXT}"
+
+
 def test_litellm_guardrail_masks_texts(nano):
     pytest.importorskip("litellm")
     from newmean_pii.litellm import NewmeanPIIGuardrail

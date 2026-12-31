@@ -1,4 +1,4 @@
-# Python 3.12. Versions used for the v1.0 models and the published results.
+# Python 3.12. Versions used for the v1.0 models and the published results, except pyarrow (they used 26.0.0).
 torch==2.14.1
 transformers==5.21.0
 tokenizers==0.23.3
@@ -9,7 +9,7 @@ sentencepiece==0.2.2        # SentencePiece tokenizers (mDeBERTa, XLM-R)
 protobuf==7.36.2
 numpy==2.5.4
 pandas==3.1.0
-pyarrow==26.0.0             # parquet downloads read by ext_data.py / external_sets.py
+pyarrow==26.0.1             # parquet downloads read by ext_data.py / external_sets.py; 26.0.1 for a security fix
 onnx==1.23.2
 onnxruntime==1.31.1
 huggingface_hub==2.3.0
